@@ -18,7 +18,7 @@ One artifact, three states. Step 3 picks the state; the user's explicit ask wins
 
 **Sending one enrols the account in the rest of the sequence.** `Onboarding:: Set "Onboarding Initiated" when contacted by OS` moves it to `2. Onboarding Initiated`, and the sequence then sends its later emails from day 14 on its own, from a rotating teammate. So never preview or duplicate those emails, and tell the user it will happen.
 
-Rank the top 4 contacts by event volume plus billing-page visits; with no billing-page visits, rank by volume and say so. Enrich the primary via Clay if configured. Two variants on the bill line: a free or near-zero account gets no bill line and leads with setup quality and value, same shape; a prepaid-credit or annual account replaces it with the usage-against-credit or renewal framing under Numbers in `voice.md`.
+Rank the top 4 contacts by event volume plus billing-page visits; with no billing-page visits, rank by volume and say so. Read the primary's title from `salesforce.contact` as soon as the ranking exists, and enrich them via Clay only when Salesforce has none and Clay is configured (the `clay` row's person gap). Two variants on the bill line: a free or near-zero account gets no bill line and leads with setup quality and value, same shape; a prepaid-credit or annual account replaces it with the usage-against-credit or renewal framing under Numbers in `voice.md`.
 
 ## Follow-up
 
