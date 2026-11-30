@@ -319,22 +319,35 @@ LIMIT 1
 
 ## org-universe
 
-One row per org from `org_universe`, the cross-source org table Growth and RevOps maintain: engagement, products in use, usage momentum, billing risk, credits, Salesforce lead history and Growth's enrichment, in either region. Rebuilt daily. Read it for who on the account actually uses PostHog and whether that is growing, which nothing else here gives in one read.
+One row per org from `org_universe`, the cross-source org table Growth and RevOps maintain: engagement, products in use, usage momentum, billing risk, credits, Salesforce lead history, Growth's enrichment and the tech stack, in either region (read it on `us`). Rebuilt daily. Read it for who on the account actually uses PostHog and whether that is growing, and for what else they run, which nothing else here gives in one read. **Batch 3, beside `salesforce-firmographics`**, so the stack and the firmographics are in the context file before main decides whether `clay` runs at all.
 
 ```sql
 SELECT universe_version, as_of, activity_as_of, usage_as_of,
-       primary_organization_id = organization_id AS is_main_org, primary_organization_id, company_domain,
+       primary_organization_id = organization_id AS is_main_org, primary_organization_id, company_domain, business_domain, business_domain_verified,
        engaged_users_7d, engaged_users_30d, engaged_users_prior_30d, builders_30d, engaged_days_30d, days_since_last_seen,
        member_count, invites_30d, signups_30d,
        products_activated_30d, products_used_30d, billable_events_momentum, billable_spend_ramp_7d, billable_rising_surfaces,
+       billable_ai_events_30d,
        billing_limits, capped_products, credits_remaining, credit_runway_days, credits_expiring_at,
        startup_plan_active, startup_plan_ends_at, trial_status,
        last_lead_task_at, last_lead_task_source, sfdc_last_disqualification_reason, sfdc_use_cases,
+       headcount, sfdc_industry, sfdc_funding_stage, total_raised,
        icp_fit_status, icp_fit_score, enrichment_is_ai_native, enrichment_headcount, enrichment_headcount_engineering,
-       enrichment_funding_stage, enrichment_total_raised, is_yc_company
+       enrichment_industry, enrichment_funding_stage, enrichment_total_raised, is_yc_company,
+       tech_frameworks, tech_code_tools, tech_competitors, tech_competitor_products,
+       tech_website_scanned_at, tech_website_tools, tech_website_competitors, tech_website_competitor_products, sfdc_tech_tags,
+       tech_sdks, tech_integrations, tech_warehouse_sources, tech_destinations, tech_batch_exports
 FROM org_universe WHERE organization_id = '<ORG_ID>'
 ```
 
+- **The stack columns are the first read on what else they run**, ahead of Clay, whose Tech Stack runs only when all three sources below are empty (`agent-briefs.md`, the `clay` row). Strongest first:
+  - **The setup wizard's read of their code**: `tech_frameworks`, `tech_code_tools`, `tech_competitors`. It sees backend and AI SDKs no website scan can, and it covers the last 365 days, so a tool was in the code when the wizard ran, not proof it still is. Empty when nobody ran the wizard.
+  - **Wappalyzer on the `business_domain` site**: `tech_website_tools`, `tech_website_competitors`. The marketing site only, never the product behind the login, and only paying orgs with a business domain get scanned, so an empty list with a NULL `tech_website_scanned_at` is unscanned, not clean.
+  - **`sfdc_tech_tags`**, the oldest: the Salesforce account's Clearbit, Wappalyzer and BuiltWith fields, normalized (`google_analytics`). It replaces reading `company_tech_c` and `built_with_technologies_c` off `salesforce.account`, because it is left empty when that account is matched to a free email provider, whose fields describe Google or Microsoft, not the customer.
+- **`business_domain_verified` false means the Salesforce account may be another company's**, and so may everything read off it or its domain: `headcount`, the `sfdc_*` columns, `sfdc_tech_tags` and `tech_website_*`. Treat those as unconfirmed, keep them out of a draft, and let the `clay` row's suspect-profile gap check the company. The wizard columns read their own code and stay theirs.
+- **`tech_competitors` and `tech_website_competitors` already name the tools a PostHog product replaces**, and the matching `*_competitor_products` columns name those products. Google Analytics is on most sites, so it alone is never a consolidation hook. Which tools are actually live today is the site scan's answer (`site-scan.md`); where the two disagree, report both.
+- **`tech_sdks`, `tech_integrations`, `tech_warehouse_sources`, `tech_destinations` and `tech_batch_exports` describe their PostHog setup, not their stack.** Read them against `tech_code_tools` for the gap levers in `levers.md`: a tool in their code with no matching source, SDK or event.
+- **`headcount` takes the largest Salesforce estimate, Harmonic's included**, so it carries the low-trust rule in `data-rules.md`; on an account matched to a free email provider it reads only Harmonic.
 - **Read the column descriptions before quoting a column you have not used before** (`system.information_schema.columns WHERE table_name = 'org_universe'`). It has close to 400 columns, each documented, and `universe_version` changes whenever a meaning does.
 - **Engagement is the strongest column here, and it is PostHog-app use**: `engaged_users_30d` and `builders_30d` count their team querying, viewing and building in PostHog, staff excluded. `engaged_users_prior_30d` is NULL while the stored history is short, which means unknown, not zero.
 - **`capped_products` is not data loss.** It lists products whose billing limit sits at or below 1.2 times last month's spend, and billing's own defaults count, so a `posthog_ai` or `data_warehouse` entry is usually a limit nobody chose. Whether a limit actually cut data off is `org_quota_limited_until` (`quota-limits` in `queries-money.md`); who set it is `billing-limit-updates`.
@@ -369,12 +382,11 @@ GROUP BY event
 
 ## salesforce-firmographics
 
-The free company and contact fields `clay` reads before spending credits, and the domain the site scan should scan. Batch 3; both go into the context file. Zero rows is common (most self-serve orgs have no Salesforce account) and means Clay works from the domain alone.
+The free company and contact fields that, with `org-universe`, decide whether `clay` runs and what it spends credits on, and the domain the site scan should scan. Batch 3; both go into the context file. Zero rows is common (most self-serve orgs have no Salesforce account). The account's tech fields are read through `sfdc_tech_tags` in `org-universe`, not here.
 
 ```sql
 SELECT a.name AS name, a.website AS website, a.domain_c AS domain, a.harmonic_headcount_c AS headcount,
-       a.harmonic_company_type_c AS company_type, a.harmonic_funding_stage_c AS funding_stage,
-       a.company_tech_c AS company_tech, a.built_with_technologies_c AS built_with
+       a.harmonic_company_type_c AS company_type, a.harmonic_funding_stage_c AS funding_stage
 FROM salesforce.account AS a
 WHERE a.posthog_org_id_c = '<ORG_ID>'
 LIMIT 5

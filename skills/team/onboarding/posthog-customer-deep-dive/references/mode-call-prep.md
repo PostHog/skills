@@ -34,7 +34,7 @@ Two rules for the sections themselves. **A goal the data cannot answer still get
 
 **What they do**: top events in plain English, products used vs ignored, the insights they return to, in a one-line read of how they use PostHog.
 
-**Their stack**: from the site scan, where PostHog runs and which competing tools appear by category. Flag the strongest overlap, a rival in a category PostHog already bills them for. State presence, not active use. Cross-check Clay Tech Stack and `salesforce.account` (`company_tech_c`, `built_with_technologies_c`).
+**Their stack**: the stack columns from `org-universe` first (the wizard's read of their code, then Wappalyzer, then `sfdc_tech_tags`; its trust rules are in `queries-account.md`), then the site scan for where PostHog runs and which competing tools are live today, by category. Name the source on each tool, since code, marketing site and a years-old Salesforce tag mean different things. Flag the strongest overlap, a rival in a category PostHog already bills them for, and the gaps between their code and their PostHog setup (`levers.md`). State presence, not active use. Clay Tech Stack only when the `clay` row's stack gap fired: a tool the scan also found is confirmed, and one it cannot see is listed as "Clay only, unconfirmed".
 
 ## Six checks
 

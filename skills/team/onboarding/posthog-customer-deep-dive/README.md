@@ -255,7 +255,7 @@ With the skill installed and the keys in place, run it on any account. Setup in 
 | Gmail (connector, or `gog`) | The full body of an email thread the email sync already tied to the account | The sync keeps about 500 characters of the latest message only. Gmail reads your own mailbox, so a teammate's thread needs their copy |
 | Google Calendar (connector, or `gog`) | The booking-form answers, which live in the event description and are the best input to a call brief | Needed for a complete call prep. Without it the brief still builds, with meeting details marked pending |
 | Gong | Prior calls on the account, including ones a teammate hosted, with full transcripts and AI summaries | Transcript pages at 10KB; the skill loops on `offset` to the end |
-| Clay | Who the company and the people actually are (Tech Stack is the highest-value signal) | Costs credits per enrichment. Returns nothing useful for solo founders and gmail admins |
+| Clay | Who the company and the people are. Runs on every call prep; otherwise it is the backup, run only on a gap `org_universe` and Salesforce leave: no stack, a suspect company profile, or a contact with no title | Costs credits per enrichment. Returns nothing useful for solo founders and gmail admins |
 | Slack, meeting notes | Prior context on the account that was never written down anywhere official | Anything left `none` is skipped |
 
 ## Maintaining this skill
@@ -269,6 +269,15 @@ It leans on things that change without notice, so expect to fix it rather than t
 - **Product state is never recorded in this skill**, by design: prices, tiers, free allowances, SDK support and where a setting lives are searched live on every run. If you find one written down, that is a bug and deleting it is the fix.
 
 When a run reveals a fix, `SKILL.md` closes with how to fold it back in.
+
+### The stack comes from `org_universe` first, Clay only on a gap (2.2.0)
+
+Tech-stack columns landed in `org_universe` on 27 November 2026 (`universe_v33`): the setup wizard's read of the customer's code, Wappalyzer on their marketing site, and Salesforce's tech fields as `sfdc_tech_tags`. Measured on 30 November 2026 before the change:
+
+- **`sfdc_tech_tags` loses nothing true from `company_tech_c` and `built_with_technologies_c`.** On the Eligible and In progress queues, 45 accounts had Salesforce tech with empty tags: 42 were matched to Gmail, Proton or Hotmail (so the "stack" was Google's or Microsoft's) and 3 were a second, wrong Salesforce account carrying the org id.
+- **Clay's Tech Stack is BuiltWith-style website history.** On four test accounts it listed current and long-gone tools together (WordPress 5.7 to 7.0, Magento, Drupal, "Pre Year 2010"). Of its competing tools missing from `org_universe`, only VWO was live per `site-scan.sh`, which found it anyway. `org_universe` found tools in code that Clay cannot see (Amplitude, Klaviyo, Rollbar on one account).
+- **Speed**: the `org-universe` read takes about 3.5 seconds with or without the tech columns (0.15 seconds more), so it moved into batch 3. Across 18 past `clay` gatherer runs the agent took 64 to 399 seconds (median about 2 minutes), and its Tech Stack step 1 to 74 seconds (median 14). Outside call prep the agent runs only on a gap; call prep still runs it every time, for the company description and the attendees.
+- **What stays on Clay**: Tech Stack whenever all three `org_universe` stack sources are empty, which was about 45% of the Eligible queue and 39% of In progress, because the empty-`org_universe` case was never compared against the site scan. `business_domain_verified` false (about a quarter of both queues) sends the company to Clay's free search, because the Salesforce account behind `headcount`, `sfdc_*` and the Wappalyzer scan can then be another company's.
 
 ### Vitally was retired on 16 October 2026
 
