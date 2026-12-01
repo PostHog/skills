@@ -101,6 +101,7 @@ investigating-error-issue
 investigating-logs
 investigating-metric-anomalies
 investigating-replay
+investigating-web-vitals
 linking-errors-to-traces
 managing-endpoint-versions
 managing-experiment-lifecycle
@@ -183,6 +184,8 @@ signals-scout-workflows
 skills-store
 suggesting-data-imports
 suggesting-path-cleaning-rules
+supporting-experiment-tickets
+supporting-survey-tickets
 suppressing-noisy-errors
 syncing-migrated-self-managed-tables
 transcribing-slack-audio
