@@ -307,6 +307,7 @@ greater
 greaterOrEquals
 greatest
 groupArray
+groupArrayArray
 groupArrayInsertAt
 groupArrayMovingAvg
 groupArrayMovingSum
@@ -453,6 +454,7 @@ least
 left
 leftPad
 leftPadUTF8
+leftUTF8
 length
 lengthUTF8
 less
@@ -635,6 +637,7 @@ nullif
 or
 parseDateTime
 parseDateTimeBestEffort
+parseDateTimeBestEffortOrNull
 path
 pathFull
 percentile_cont
@@ -692,6 +695,7 @@ reverseUTF8
 right
 rightPad
 rightPadUTF8
+rightUTF8
 round
 roundAge
 roundBankers
@@ -704,10 +708,12 @@ rowNumberInBlock
 rpad
 rtrim
 sha1
+SHA256
 sign
 simpleLinearRegression
 sin
 sinh
+sipHash64
 skewPop
 skewSamp
 split_part
@@ -777,8 +783,10 @@ to_date
 to_timestamp
 toBool
 toDate
+toDateOrNull
 toDateTime
 toDateTime64
+toDateTimeOrNull
 toDateTimeUS
 today
 toDayOfMonth
@@ -801,6 +809,7 @@ toInt64OrNull
 toInt64OrZero
 toIntervalDay
 toIntervalHour
+toIntervalMillisecond
 toIntervalMinute
 toIntervalMonth
 toIntervalQuarter
@@ -836,6 +845,7 @@ toQuarter
 toSecond
 toStartOfDay
 toStartOfFifteenMinutes
+toStartOfFiveMinute
 toStartOfFiveMinutes
 toStartOfHour
 toStartOfInterval
@@ -850,8 +860,10 @@ toStartOfYear
 toString
 toTime
 toTimeZone
+toTimezone
 toTypeName
 toUnixTimestamp
+toUnixTimestamp64Micro
 toUnixTimestamp64Milli
 toUUID
 toUUIDOrDefault
@@ -866,6 +878,7 @@ transform
 translate
 translateUTF8
 trim
+trimBoth
 trimLeft
 trimRight
 trunc
