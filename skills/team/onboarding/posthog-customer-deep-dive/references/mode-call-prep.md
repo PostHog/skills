@@ -154,7 +154,7 @@ Volume, growth, a plan default, or a deliberate configuration choice (sampling, 
 
 Output a clean, customer-facing notebook in plain, friendly language, in this order:
 
-1. At a glance: a table with one row per area (status emoji, area, headline under 100 characters), then one plain sentence naming the window, timezone, and any exclusions. Do not repeat those headlines in the sections.
+1. At a glance: a two-column table with one row per area: the area with its status emoji in front (🔴 Replay), and a headline under 100 characters; then one plain sentence naming the window, timezone, and any exclusions. Do not repeat those headlines in the sections.
 2. What you asked: for each question and goal the readers gave, the answer from their data, then how to do it well in PostHog on their setup: the best practices that apply, what must be true first, worked examples built from their data where they help, the steps, each linking the docs page that covers it, and who does each step (in the PostHog UI, a developer once, or a developer every time). Never generic: every practice ties to something in their project. When something blocks a goal today (a broken metric, a missing event), that answer leads with the blocker and its fix. For an experiment that means hypothesis, who is included, targeting, primary, secondary and counter metrics, baseline, minimum detectable effect and running time, QA before launch, a small rollout first and a duration decided up front. With no questions or goals given, answer the inferred goals the same way. This section gets no grade and no At a glance row.
 3. Area findings: one section per area, headed "🟢/🟡/🔴 Area: main finding", each finding naming the best practice it meets or falls short of, with its docs link.
 4. Top five actions: ranked by impact. Each must be doable in the customer's project or code, appear only once, and state the goal with its driving number, the exact change, and one step to verify the change worked after deploying.
@@ -163,6 +163,7 @@ Output a clean, customer-facing notebook in plain, friendly language, in this or
 Formatting:
 
 * Use Markdown: headings, short paragraphs of 2 to 3 sentences, tables for comparisons and anything with more than one column (start every table row, header included, with |), numbered lists for ordered steps, bullets elsewhere, inline code for event names and settings, and bold only for the few phrases that matter. Never use em dashes or en dashes.
+* Give a table only the columns that carry information. A status emoji or icon goes at the start of the cell it grades (🟡 Feature flags), never in a column of its own, and a column that would repeat one value down every row is left out.
 * In a table of named values, show at least five named rows before "other" when the data permits, and make TOTAL the query sum. Add a short verdict column where it helps (remove, keep).
 * No methods section: estimators, cohort ids, and measurement notes never appear in the notebook; a percentage's plain-words base ("of window events") is part of the finding, not a methods note.
 * Link documentation only when directly relevant. Quote SDK configuration keys only when verified against the linked documentation. Otherwise describe the setting in plain language.
