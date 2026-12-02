@@ -76,229 +76,215 @@ Both options accomplish the same goal. Choose based on your project setup:
 
 This is the standard approach for most Netlify projects.
 
-1.  1
+## Add redirects to netlify.toml
 
-    ## Add redirects to netlify.toml
+In your project root, add these redirects to your `netlify.toml` file:
 
-    In your project root, add these redirects to your `netlify.toml` file:
+```toml
+[[redirects]]
+  from = "/yourpath/static/*"
+  to = "https://us-assets.i.posthog.com/static/:splat"
+  host = "us-assets.i.posthog.com"
+  status = 200
+  force = true
 
-    ```toml
-    [[redirects]]
-      from = "/yourpath/static/*"
-      to = "https://us-assets.i.posthog.com/static/:splat"
-      host = "us-assets.i.posthog.com"
-      status = 200
-      force = true
-    
-    [[redirects]]
-      from = "/yourpath/array/*"
-      to = "https://us-assets.i.posthog.com/array/:splat"
-      host = "us-assets.i.posthog.com"
-      status = 200
-      force = true
-    
-    [[redirects]]
-      from = "/yourpath/*"
-      to = "https://us.i.posthog.com/:splat"
-      host = "us.i.posthog.com"
-      status = 200
-      force = true
-    ```
+[[redirects]]
+  from = "/yourpath/array/*"
+  to = "https://us-assets.i.posthog.com/array/:splat"
+  host = "us-assets.i.posthog.com"
+  status = 200
+  force = true
 
-    Replace `us` with `eu` for EU region.
+[[redirects]]
+  from = "/yourpath/*"
+  to = "https://us.i.posthog.com/:splat"
+  host = "us.i.posthog.com"
+  status = 200
+  force = true
+```
 
-    Here's what each directive does:
+Replace `us` with `eu` for EU region.
 
-    -   `from`: The path pattern on your domain to match. The `*` captures everything after the path, and `:splat` inserts it into the target URL.
-    -   `to`: The PostHog URL to fetch content from. The `:splat` placeholder is replaced with whatever the `*` captured.
-    -   `host`: Sets the `Host` header sent to PostHog. Without this, PostHog receives your domain as the Host header and can't route the request, causing 401 errors.
-    -   `status = 200`: Makes this a proxy (returns content) rather than a redirect (returns a redirect response). This is what makes the browser see your domain instead of PostHog's.
-    -   `force = true`: Applies this rule even if a file exists at that path. Without this, Netlify might serve a local file instead of proxying to PostHog.
+Here's what each directive does:
 
-    The static assets and remote config rules must come before the catch-all because Netlify evaluates rules in order. If the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` requests before the specific rules could route them to the assets origin.
+-   `from`: The path pattern on your domain to match. The `*` captures everything after the path, and `:splat` inserts it into the target URL.
+-   `to`: The PostHog URL to fetch content from. The `:splat` placeholder is replaced with whatever the `*` captured.
+-   `host`: Sets the `Host` header sent to PostHog. Without this, PostHog receives your domain as the Host header and can't route the request, causing 401 errors.
+-   `status = 200`: Makes this a proxy (returns content) rather than a redirect (returns a redirect response). This is what makes the browser see your domain instead of PostHog's.
+-   `force = true`: Applies this rule even if a file exists at that path. Without this, Netlify might serve a local file instead of proxying to PostHog.
 
-    See [Netlify's redirects documentation](https://docs.netlify.com/routing/redirects/) for more details.
+The static assets and remote config rules must come before the catch-all because Netlify evaluates rules in order. If the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` requests before the specific rules could route them to the assets origin.
 
-2.  2
+See [Netlify's redirects documentation](https://docs.netlify.com/routing/redirects/) for more details.
 
-    ## Deploy your changes
+## Deploy your changes
 
-    Commit and push your changes to trigger a Netlify deploy. The redirects become active once the deploy completes.
+Commit and push your changes to trigger a Netlify deploy. The redirects become active once the deploy completes.
 
-    You can verify the redirects were processed by checking your deploy logs in the Netlify dashboard. Look for `Processed X redirect rules` in the output.
+You can verify the redirects were processed by checking your deploy logs in the Netlify dashboard. Look for `Processed X redirect rules` in the output.
 
-3.  3
+## Update your PostHog SDK
 
-    ## Update your PostHog SDK
+In your application code, update your PostHog initialization to use your proxy path:
 
-    In your application code, update your PostHog initialization to use your proxy path:
+### US
 
-    ### US
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://yourdomain.com/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://yourdomain.com/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+### EU
 
-    ### EU
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://yourdomain.com/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://yourdomain.com/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+Replace `yourdomain.com` with your custom domain.
 
-    Replace `yourdomain.com` with your custom domain.
+The `api_host` tells the SDK where to send events. The `ui_host` must point to PostHog's actual domain so features like the toolbar and session recordings link correctly.
 
-    The `api_host` tells the SDK where to send events. The `ui_host` must point to PostHog's actual domain so features like the toolbar and session recordings link correctly.
+You can also use a relative path if you prefer:
 
-    You can also use a relative path if you prefer:
+### US
 
-    ### US
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+### EU
 
-    ### EU
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+Using a relative path avoids CORS issues when your primary domain differs from the one you're using in the SDK (e.g., `mydomain.com` vs `www.mydomain.com`).
 
-    Using a relative path avoids CORS issues when your primary domain differs from the one you're using in the SDK (e.g., `mydomain.com` vs `www.mydomain.com`).
+## Verify your setup
 
-4.  ## Verify your setup
+Checkpoint
 
-    Checkpoint
+Confirm events are flowing through your proxy:
 
-    Confirm events are flowing through your proxy:
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event in your app
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event in your app
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Option 2: Redirects file
 
 Use this approach for SvelteKit projects or if you prefer a standalone redirects file.
 
-1.  1
+## Create a redirects file
 
-    ## Create a redirects file
+Create a file named `_redirects` in the directory that gets deployed to Netlify. For most projects, this is your project root or build output directory.
 
-    Create a file named `_redirects` in the directory that gets deployed to Netlify. For most projects, this is your project root or build output directory.
+Add this content:
 
-    Add this content:
+```
+/yourpath/static/*  https://us-assets.i.posthog.com/static/:splat  200!
+/yourpath/array/*   https://us-assets.i.posthog.com/array/:splat   200!
+/yourpath/*         https://us.i.posthog.com/:splat                200!
+```
 
-    ```
-    /yourpath/static/*  https://us-assets.i.posthog.com/static/:splat  200!
-    /yourpath/array/*   https://us-assets.i.posthog.com/array/:splat   200!
-    /yourpath/*         https://us.i.posthog.com/:splat                200!
-    ```
+Replace `us` with `eu` for EU region.
 
-    Replace `us` with `eu` for EU region.
+The format is `source destination status`. The `!` after `200` is equivalent to `force = true` in `netlify.toml` and ensures the redirect applies even if a file exists at that path.
 
-    The format is `source destination status`. The `!` after `200` is equivalent to `force = true` in `netlify.toml` and ensures the redirect applies even if a file exists at that path.
+The static assets and remote config rules must come before the catch-all because Netlify evaluates rules in order.
 
-    The static assets and remote config rules must come before the catch-all because Netlify evaluates rules in order.
+See [Netlify's redirects file documentation](https://docs.netlify.com/routing/redirects/#syntax-for-the-redirects-file) for more details.
 
-    See [Netlify's redirects file documentation](https://docs.netlify.com/routing/redirects/#syntax-for-the-redirects-file) for more details.
+## Ensure the file is deployed
 
-2.  2
+The redirects file must end up in your publish directory after the build. How you achieve this depends on your framework:
 
-    ## Ensure the file is deployed
+-   **SvelteKit:** Place the file in your `static` directory. SvelteKit copies static files to the build output.
+-   **Other frameworks:** Check your framework's documentation for how to include static files in the build output.
 
-    The redirects file must end up in your publish directory after the build. How you achieve this depends on your framework:
+If the file isn't in the publish directory, Netlify won't process the redirects.
 
-    -   **SvelteKit:** Place the file in your `static` directory. SvelteKit copies static files to the build output.
-    -   **Other frameworks:** Check your framework's documentation for how to include static files in the build output.
+## Deploy your changes
 
-    If the file isn't in the publish directory, Netlify won't process the redirects.
+Commit and push your changes to trigger a Netlify deploy. The redirects become active once the deploy completes.
 
-3.  3
+You can verify the redirects were processed by checking your deploy logs in the Netlify dashboard. Look for `Processed X redirect rules` in the output.
 
-    ## Deploy your changes
+## Update your PostHog SDK
 
-    Commit and push your changes to trigger a Netlify deploy. The redirects become active once the deploy completes.
+In your application code, update your PostHog initialization to use your proxy path:
 
-    You can verify the redirects were processed by checking your deploy logs in the Netlify dashboard. Look for `Processed X redirect rules` in the output.
+### US
 
-4.  4
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://yourdomain.com/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ## Update your PostHog SDK
+### EU
 
-    In your application code, update your PostHog initialization to use your proxy path:
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://yourdomain.com/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ### US
+Replace `yourdomain.com` with your custom domain.
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://yourdomain.com/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+The `api_host` tells the SDK where to send events. The `ui_host` must point to PostHog's actual domain so features like the toolbar and session recordings link correctly.
 
-    ### EU
+You can also use a relative path:
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://yourdomain.com/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+### US
 
-    Replace `yourdomain.com` with your custom domain.
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    The `api_host` tells the SDK where to send events. The `ui_host` must point to PostHog's actual domain so features like the toolbar and session recordings link correctly.
+### EU
 
-    You can also use a relative path:
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ### US
+Using a relative path avoids CORS issues when your primary domain differs from the one you're using in the SDK.
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+## Verify your setup
 
-    ### EU
+Checkpoint
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+Confirm events are flowing through your proxy:
 
-    Using a relative path avoids CORS issues when your primary domain differs from the one you're using in the SDK.
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event in your app
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
 
-5.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event in your app
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

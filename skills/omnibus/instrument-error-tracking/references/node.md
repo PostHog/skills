@@ -25,153 +25,141 @@ Run this command in your project directory to add PostHog to your Node.js projec
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog Node.js library using your package manager:
 
-    Install the PostHog Node.js library using your package manager:
+### npm
 
-    ### npm
+```bash
+npm install posthog-node@6
+```
 
-    ```bash
-    npm install posthog-node@6
-    ```
+### yarn
 
-    ### yarn
+```bash
+yarn add posthog-node@6
+```
 
-    ```bash
-    yarn add posthog-node@6
-    ```
+### pnpm
 
-    ### pnpm
+```bash
+pnpm add posthog-node@6
+```
 
-    ```bash
-    pnpm add posthog-node@6
-    ```
+### bun
 
-    ### bun
+```bash
+bun add posthog-node@6
+```
 
-    ```bash
-    bun add posthog-node@6
-    ```
+## Initialize PostHog
 
-2.  2
+Required
 
-    ## Initialize PostHog
+Initialize the PostHog client with your project token:
 
-    Required
+Node.js
 
-    Initialize the PostHog client with your project token:
+```javascript
+import { PostHog } from 'posthog-node'
 
-    Node.js
+const client = new PostHog(
+    '<ph_project_token>',
+    {
+        host: 'https://us.i.posthog.com'
+    }
+)
+```
 
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    
-    const client = new PostHog(
-        '<ph_project_token>',
-        {
-            host: 'https://us.i.posthog.com'
-        }
-    )
-    ```
+## Send an event
 
-3.  3
+Recommended
 
-    ## Send an event
+Once installed, you can manually send events to test your integration:
 
-    Recommended
+Node.js
 
-    Once installed, you can manually send events to test your integration:
+```javascript
+client.capture({
+    distinctId: 'distinct_id_of_the_user',
+    event: 'event_name',
+    properties: {
+        property1: 'value',
+        property2: 'value',
+    },
+})
 
-    Node.js
+// The client sends events in batches. Call shutdown() before the process
+// exits so that queued events are sent. In a long-running server, call it
+// once when the server stops.
+await client.shutdown()
+```
 
-    ```javascript
-    client.capture({
-        distinctId: 'distinct_id_of_the_user',
-        event: 'event_name',
-        properties: {
-            property1: 'value',
-            property2: 'value',
-        },
-    })
-    
-    // The client sends events in batches. Call shutdown() before the process
-    // exits so that queued events are sent. In a long-running server, call it
-    // once when the server stops.
-    await client.shutdown()
-    ```
+## Configure exception autocapture
 
-4.  4
+Recommended
 
-    ## Configure exception autocapture
+You can enable exception autocapture when initializing the PostHog client to automatically capture uncaught exceptions and unhandled rejections in your Node app.
 
-    Recommended
+Node.js
 
-    You can enable exception autocapture when initializing the PostHog client to automatically capture uncaught exceptions and unhandled rejections in your Node app.
+```javascript
+import { PostHog } from 'posthog-node'
+const client = new PostHog(
+    '<ph_project_token>',
+    { host: 'https://us.i.posthog.com', enableExceptionAutocapture: true }
+)
+```
 
-    Node.js
+If you are using the Express framework, you will need to import and call `setupExpressErrorHandler` with your PostHog client and Express app. This is because Express handles uncaught exceptions internally meaning exception autocapture will not work by default.
 
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    const client = new PostHog(
-        '<ph_project_token>',
-        { host: 'https://us.i.posthog.com', enableExceptionAutocapture: true }
-    )
-    ```
+server.ts
 
-    If you are using the Express framework, you will need to import and call `setupExpressErrorHandler` with your PostHog client and Express app. This is because Express handles uncaught exceptions internally meaning exception autocapture will not work by default.
+```javascript
+import express from 'express'
+import { PostHog, setupExpressErrorHandler } from 'posthog-node'
+const app = express()
+const posthog = new PostHog(POSTHOG_PROJECT_TOKEN)
+setupExpressErrorHandler(posthog, app)
+```
 
-    server.ts
+> **Note:** Error tracking requires access the file system to process stack traces. Some providers, like Cloudflare Workers, do not support Node.js runtime APIs by default and need to be [included as per their documentation](https://developers.cloudflare.com/workers/runtime-apis/nodejs/#nodejs-compatibility).
 
-    ```javascript
-    import express from 'express'
-    import { PostHog, setupExpressErrorHandler } from 'posthog-node'
-    const app = express()
-    const posthog = new PostHog(POSTHOG_PROJECT_TOKEN)
-    setupExpressErrorHandler(posthog, app)
-    ```
+## Manually capture exceptions
 
-    > **Note:** Error tracking requires access the file system to process stack traces. Some providers, like Cloudflare Workers, do not support Node.js runtime APIs by default and need to be [included as per their documentation](https://developers.cloudflare.com/workers/runtime-apis/nodejs/#nodejs-compatibility).
+Optional
 
-5.  5
+If you need to manually capture exceptions, you can do so by calling the `captureException` method:
 
-    ## Manually capture exceptions
+Node.js
 
-    Optional
+```javascript
+posthog.captureException(e, { distinctId: 'user_distinct_id', properties: additionalProperties })
+```
 
-    If you need to manually capture exceptions, you can do so by calling the `captureException` method:
+This is helpful if you've built your own error handling logic or want to capture exceptions normally handled by the framework.
 
-    Node.js
+## Verify error tracking
 
-    ```javascript
-    posthog.captureException(e, { distinctId: 'user_distinct_id', properties: additionalProperties })
-    ```
+Recommended
 
-    This is helpful if you've built your own error handling logic or want to capture exceptions normally handled by the framework.
+*Confirm events are being sent to PostHog*
 
-6.  ## Verify error tracking
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    Recommended
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-    *Confirm events are being sent to PostHog*
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+## Upload source maps
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+Required
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+Great, you're capturing exceptions! If you serve minified bundles, the next step is to upload source maps to generate accurate stack traces.
 
-7.  6
+Let's continue to the next section.
 
-    ## Upload source maps
-
-    Required
-
-    Great, you're capturing exceptions! If you serve minified bundles, the next step is to upload source maps to generate accurate stack traces.
-
-    Let's continue to the next section.
-
-    [Upload source maps](https://posthog.com/docs/error-tracking/upload-source-maps/node.md)
+[Upload source maps](https://posthog.com/docs/error-tracking/upload-source-maps/node.md)

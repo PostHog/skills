@@ -56,188 +56,172 @@ CloudFront uses "behaviors" to route requests. The `/static/*` and `/array/*` be
 
 ## Set up your CloudFront proxy
 
-1.  1
+## Create a CloudFront distribution
 
-    ## Create a CloudFront distribution
+In the CloudFront console, follow AWS's guide to [create a CloudFront distribution](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/distribution-web-creating-console.html).
 
-    In the CloudFront console, follow AWS's guide to [create a CloudFront distribution](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/distribution-web-creating-console.html).
+Configure these CloudFront settings for your origin:
 
-    Configure these CloudFront settings for your origin:
+Origin settings:
 
-    Origin settings:
+-   **Origin domain:** `us.i.posthog.com` or `eu.i.posthog.com`
+-   **Protocol:** HTTPS only
 
-    -   **Origin domain:** `us.i.posthog.com` or `eu.i.posthog.com`
-    -   **Protocol:** HTTPS only
+This tells CloudFront to forward requests to PostHog's ingestion endpoint. HTTPS only ensures all traffic is encrypted.
 
-    This tells CloudFront to forward requests to PostHog's ingestion endpoint. HTTPS only ensures all traffic is encrypted.
+Default cache behavior:
 
-    Default cache behavior:
+-   **Allowed HTTP methods:** `GET`, `HEAD`, `OPTIONS`, `PUT`, `POST`, `PATCH`, `DELETE`
+-   **Cache HTTP methods:** Check `OPTIONS`
 
-    -   **Allowed HTTP methods:** `GET`, `HEAD`, `OPTIONS`, `PUT`, `POST`, `PATCH`, `DELETE`
-    -   **Cache HTTP methods:** Check `OPTIONS`
+PostHog needs all HTTP methods because you'll capture events (`POST`), retrieve feature flags (`GET`), and handle CORS preflight requests (`OPTIONS`).
 
-    PostHog needs all HTTP methods because you'll capture events (`POST`), retrieve feature flags (`GET`), and handle CORS preflight requests (`OPTIONS`).
+## Create a custom cache policy
 
-2.  2
+In the CloudFront console, follow AWS's guide to [create a cache policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html#cache-key-create-cache-policy).
 
-    ## Create a custom cache policy
+Configure this custom policy:
 
-    In the CloudFront console, follow AWS's guide to [create a cache policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html#cache-key-create-cache-policy).
+-   **Name:** `posthog-cache-policy` or any name you prefer
+-   **Headers:** Include `Origin` and `Authorization`
+-   **Cookies:** None
+-   **Query strings:** All
 
-    Configure this custom policy:
+This policy tells CloudFront to include these values when caching responses. Without this, CloudFront would strip authentication headers and break event capture.
 
-    -   **Name:** `posthog-cache-policy` or any name you prefer
-    -   **Headers:** Include `Origin` and `Authorization`
-    -   **Cookies:** None
-    -   **Query strings:** All
+Leave cookies set to **None**. PostHog does not need them, because ingestion authenticates with the project token. Legacy SDKs send the token in the request body, and capture v1 SDKs send it as `Authorization: Bearer <token>`.
 
-    This policy tells CloudFront to include these values when caching responses. Without this, CloudFront would strip authentication headers and break event capture.
+## Create a custom origin request policy
 
-    Leave cookies set to **None**. PostHog does not need them, because ingestion authenticates with the project token. Legacy SDKs send the token in the request body, and capture v1 SDKs send it as `Authorization: Bearer <token>`.
+In the CloudFront console, follow AWS's guide to [create an origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-origin-requests.html#origin-request-create-origin-request-policy).
 
-3.  3
+Configure this custom policy:
 
-    ## Create a custom origin request policy
+-   **Name:** `posthog-origin-request-policy` or any name you prefer
+-   **Headers:** All viewer headers except `Host`
+-   **Cookies:** None
+-   **Query strings:** All
 
-    In the CloudFront console, follow AWS's guide to [create an origin request policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-origin-requests.html#origin-request-create-origin-request-policy).
+Origin request policies control what CloudFront sends to your origin, regardless of caching. This ensures PostHog receives all headers and query parameters it needs.
 
-    Configure this custom policy:
+Unless a policy forwards them, CloudFront drops custom headers and replaces `User-Agent` with its own value. Capture v1 SDKs send `PostHog-*` headers, `Content-Encoding`, and `User-Agent`, and PostHog rejects requests without them. Excluding `Host` lets CloudFront set it to the PostHog origin domain. Cookies stay set to **None**, so CloudFront doesn't forward your site's cookies.
 
-    -   **Name:** `posthog-origin-request-policy` or any name you prefer
-    -   **Headers:** All viewer headers except `Host`
-    -   **Cookies:** None
-    -   **Query strings:** All
+## Create a function that keeps only PostHog keys
 
-    Origin request policies control what CloudFront sends to your origin, regardless of caching. This ensures PostHog receives all headers and query parameters it needs.
+The origin request policy forwards every `Authorization` value. Capture v1 SDKs send the project token as `Authorization: Bearer phc_...`, and server SDKs send a project secret key (`phs_`) or personal API key (`phx_`) for local feature flag evaluation and remote config. Your app may also add its own session token to requests on the same domain. A CloudFront Function removes any other value before the request leaves CloudFront.
 
-    Unless a policy forwards them, CloudFront drops custom headers and replaces `User-Agent` with its own value. Capture v1 SDKs send `PostHog-*` headers, `Content-Encoding`, and `User-Agent`, and PostHog rejects requests without them. Excluding `Host` lets CloudFront set it to the PostHog origin domain. Cookies stay set to **None**, so CloudFront doesn't forward your site's cookies.
+In the CloudFront console, follow AWS's guide to [create a function](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/create-function.html) named `posthog-authorization` with the `cloudfront-js-2.0` runtime and this code:
 
-4.  4
+```javascript
+function handler(event) {
+  var request = event.request
+  var authorization = request.headers.authorization
+  // Keep PostHog keys (Bearer phc_, phs_ or phx_). Strip any other credentials.
+  // To allow an older key without one of these prefixes, also keep its exact 'Bearer <key>' value.
+  if (authorization && !/^Bearer ph[csx]_/.test(authorization.value)) {
+    delete request.headers.authorization
+  }
+  return request
+}
+```
 
-    ## Create a function that keeps only PostHog keys
+Publish the function.
 
-    The origin request policy forwards every `Authorization` value. Capture v1 SDKs send the project token as `Authorization: Bearer phc_...`, and server SDKs send a project secret key (`phs_`) or personal API key (`phx_`) for local feature flag evaluation and remote config. Your app may also add its own session token to requests on the same domain. A CloudFront Function removes any other value before the request leaves CloudFront.
+## Apply your custom policies
 
-    In the CloudFront console, follow AWS's guide to [create a function](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/create-function.html) named `posthog-authorization` with the `cloudfront-js-2.0` runtime and this code:
+In the CloudFront console, edit your distribution's default cache behavior.
 
-    ```javascript
-    function handler(event) {
-      var request = event.request
-      var authorization = request.headers.authorization
-      // Keep PostHog keys (Bearer phc_, phs_ or phx_). Strip any other credentials.
-      // To allow an older key without one of these prefixes, also keep its exact 'Bearer <key>' value.
-      if (authorization && !/^Bearer ph[csx]_/.test(authorization.value)) {
-        delete request.headers.authorization
-      }
-      return request
-    }
-    ```
+Apply these CloudFront policies:
 
-    Publish the function.
+-   **Cache policy:** Your custom `posthog-cache-policy` from step 2
+-   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
+-   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
 
-5.  5
+The origin request policy also forwards the `Origin` header for CORS requests, so you don't need the managed `CORS-CustomOrigin` policy.
 
-    ## Apply your custom policies
+Leave AWS WAF disabled for now. If you enable it later, make sure its size limit is at least 1MB for events and 64MB for session recordings. AWS WAF defaults to 8KB, which will block PostHog traffic.
 
-    In the CloudFront console, edit your distribution's default cache behavior.
+## Add a second origin for static assets
 
-    Apply these CloudFront policies:
+In the CloudFront console, add a second origin to your distribution.
 
-    -   **Cache policy:** Your custom `posthog-cache-policy` from step 2
-    -   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
-    -   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
+Configure this origin:
 
-    The origin request policy also forwards the `Origin` header for CORS requests, so you don't need the managed `CORS-CustomOrigin` policy.
+-   **Origin domain:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
 
-    Leave AWS WAF disabled for now. If you enable it later, make sure its size limit is at least 1MB for events and 64MB for session recordings. AWS WAF defaults to 8KB, which will block PostHog traffic.
+This origin serves PostHog's JavaScript SDK and other static files. Separating static assets from API requests allows different caching strategies.
 
-6.  6
+## Create cache behaviors for static assets and config
 
-    ## Add a second origin for static assets
+In the CloudFront console, add two new cache behaviors to your distribution.
 
-    In the CloudFront console, add a second origin to your distribution.
+**Behavior 1: Static assets**
 
-    Configure this origin:
+-   **Path pattern:** `/static/*`
+-   **Origin:** Your assets origin, `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
+-   **Cache policy:** Your custom `posthog-cache-policy` from step 2
+-   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
+-   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
+-   **Response headers policy:** `CORS-with-preflight-and-SecurityHeadersPolicy`
 
-    -   **Origin domain:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
+This behavior routes requests to `/static/*` to your assets origin instead of the main origin. The response headers policy is built into AWS and adds CORS headers to responses.
 
-    This origin serves PostHog's JavaScript SDK and other static files. Separating static assets from API requests allows different caching strategies.
+**Behavior 2: Remote config**
 
-7.  7
+-   **Path pattern:** `/array/*`
+-   **Origin:** Your assets origin, `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
+-   **Cache policy:** Your custom `posthog-cache-policy` from step 2
+-   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
+-   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
+-   **Response headers policy:** `CORS-with-preflight-and-SecurityHeadersPolicy`
 
-    ## Create cache behaviors for static assets and config
+This behavior routes requests to `/array/*` to your assets origin. The `/array` path serves PostHog's remote configuration, which controls Feature flags, session recording settings, and other SDK behavior. Routing this through the assets origin ensures proper cache-control headers are preserved, allowing the SDK to refresh its configuration correctly.
 
-    In the CloudFront console, add two new cache behaviors to your distribution.
+**Route /array/\* to the assets origin**
 
-    **Behavior 1: Static assets**
+If `/array/*` routes through the main origin instead, config requests will still succeed but cache-control headers will be stripped. Without these headers, browsers fall back to heuristic caching and may cache stale configuration for hours or days. This can cause session recording conditions, feature flags, and other SDK settings to stop updating.
 
-    -   **Path pattern:** `/static/*`
-    -   **Origin:** Your assets origin, `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
-    -   **Cache policy:** Your custom `posthog-cache-policy` from step 2
-    -   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
-    -   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
-    -   **Response headers policy:** `CORS-with-preflight-and-SecurityHeadersPolicy`
+If you encounter CORS errors after setup, you may need to create a custom response headers policy with `Access-Control-Allow-Headers` set to `*` for all headers. See [AWS's CORS troubleshooting guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/header-caching.html#header-caching-web-cors) for details.
 
-    This behavior routes requests to `/static/*` to your assets origin instead of the main origin. The response headers policy is built into AWS and adds CORS headers to responses.
+## Update your PostHog SDK
 
-    **Behavior 2: Remote config**
+In your application code, update your PostHog initialization to use your CloudFront distribution domain:
 
-    -   **Path pattern:** `/array/*`
-    -   **Origin:** Your assets origin, `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
-    -   **Cache policy:** Your custom `posthog-cache-policy` from step 2
-    -   **Origin request policy:** Your custom `posthog-origin-request-policy` from step 3
-    -   **Function associations:** Viewer request, CloudFront Functions, `posthog-authorization` from step 4
-    -   **Response headers policy:** `CORS-with-preflight-and-SecurityHeadersPolicy`
+### US
 
-    This behavior routes requests to `/array/*` to your assets origin. The `/array` path serves PostHog's remote configuration, which controls Feature flags, session recording settings, and other SDK behavior. Routing this through the assets origin ensures proper cache-control headers are preserved, allowing the SDK to refresh its configuration correctly.
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://d111111abcdef8.cloudfront.net',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    **Route /array/\* to the assets origin**
+### EU
 
-    If `/array/*` routes through the main origin instead, config requests will still succeed but cache-control headers will be stripped. Without these headers, browsers fall back to heuristic caching and may cache stale configuration for hours or days. This can cause session recording conditions, feature flags, and other SDK settings to stop updating.
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://d111111abcdef8.cloudfront.net',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    If you encounter CORS errors after setup, you may need to create a custom response headers policy with `Access-Control-Allow-Headers` set to `*` for all headers. See [AWS's CORS troubleshooting guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/header-caching.html#header-caching-web-cors) for details.
+Replace `d111111abcdef8.cloudfront.net` with your actual CloudFront distribution domain. Find this in the CloudFront console under **distribution domain name**.
 
-8.  8
+The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
 
-    ## Update your PostHog SDK
+## Verify your setup
 
-    In your application code, update your PostHog initialization to use your CloudFront distribution domain:
+Checkpoint
 
-    ### US
+Confirm events are flowing through CloudFront:
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://d111111abcdef8.cloudfront.net',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your CloudFront domain
+4.  Verify the response is `200 OK`, not `403 Forbidden` or `400 Bad Request`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://d111111abcdef8.cloudfront.net',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-    Replace `d111111abcdef8.cloudfront.net` with your actual CloudFront distribution domain. Find this in the CloudFront console under **distribution domain name**.
-
-    The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
-
-9.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through CloudFront:
-
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your CloudFront domain
-    4.  Verify the response is `200 OK`, not `403 Forbidden` or `400 Bad Request`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see `403` errors, your cache or origin request policies aren't forwarding required headers. Double-check your policy configurations.
+If you see `403` errors, your cache or origin request policies aren't forwarding required headers. Double-check your policy configurations.
 
 ## Troubleshooting
 

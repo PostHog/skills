@@ -14,11 +14,11 @@ This is an [ASP.NET Core](https://learn.microsoft.com/aspnet/core) example demon
 ## Features
 
 - **Product analytics**: Track user events and behaviors
-- **User identification**: Associate events with a user via person properties; signed-out visitors get a random id and anonymous events
+- **User identification**: Associate events with a stable UUID via `IdentifyAsync` and person properties, while signed-out visitors get a random cookie UUID and personless events
 - **Feature flags**: Control feature rollouts with PostHog feature flags
 - **Error tracking**: Report handled exceptions to PostHog error tracking (the .NET SDK has no automatic exception capture yet, so exceptions are reported manually)
 - **Server-side tracking**: All tracking happens server-side with the `PostHog.AspNetCore` package
-- **Single client per app**: One PostHog client registered through dependency injection, flushed on shutdown
+- **Single client per app**: One PostHog client registered through dependency injection when configured, flushed on shutdown
 
 ## Getting started
 
@@ -61,25 +61,24 @@ dotnet/
 ├── .env.example           # Environment variable template
 ├── .gitignore
 ├── Program.cs             # Entry point: app wiring
-├── PostHogSetup.cs        # The single PostHog client (config from env)
-└── Endpoints.cs           # Routes: identify, events, flags, error tracking
+├── PostHogSetup.cs        # Conditional PostHog singleton registration from env
+└── Endpoints.cs           # Routes: login, logout, events, flags, error tracking
 ```
 
 ## Key integration points
 
-### PostHog client (PostHogSetup.cs)
+### PostHog client and configuration (PostHogSetup.cs)
 
-Register **one client per app** with `builder.AddPostHog()`. It adds `IPostHogClient` to the dependency injection container as a singleton, so inject it into handlers instead of creating clients yourself. The SDK batches events in the background.
-
-```csharp
-builder.AddPostHog();
-```
-
-### Configuration from the environment (PostHogSetup.cs)
-
-`AddPostHog` reads the `PostHog` configuration section. Map `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` onto it so secrets never live in source. A blank token never breaks the app: the SDK disables itself and every call becomes a no-op. In Development the app also logs a warning that names the variable.
+Register **one client per app** with `builder.AddPostHog()` only when `POSTHOG_PROJECT_TOKEN` is non-empty. Never register the SDK with a blank or placeholder token. Outside Production, `WarnIfPostHogUnconfigured` logs a warning when `POSTHOG_PROJECT_TOKEN` is missing, and route handlers resolve `IPostHogClient?` optionally via `context.RequestServices.GetService<IPostHogClient>()` so the app runs cleanly without credentials.
 
 ```csharp
+var projectToken = Environment.GetEnvironmentVariable("POSTHOG_PROJECT_TOKEN")?.Trim();
+if (string.IsNullOrWhiteSpace(projectToken))
+{
+    return false;
+}
+
+var host = Environment.GetEnvironmentVariable("POSTHOG_HOST")?.Trim();
 builder.Configuration["PostHog:ProjectToken"] = projectToken;
 builder.Configuration["PostHog:HostUrl"] = string.IsNullOrWhiteSpace(host)
     ? "https://us.i.posthog.com"
@@ -90,25 +89,38 @@ builder.AddPostHog();
 
 ### User identification (Endpoints.cs)
 
-The .NET SDK identifies a user by capturing an event with person properties. The distinct id is the stable user id and must match the id your frontend `identify` call uses.
+Require a non-empty `email` or `username` on `POST /login` and return `400 Bad Request` when blank rather than falling back to a shared literal id. Map each login account to a stable `Guid`, store that UUID in the `user_id` cookie, call `IdentifyAsync` with person properties, and capture `user_logged_in` without PII in event properties.
 
 ```csharp
-posthog.Capture(
-    userId,
-    "user_logged_in",
-    properties: new() { ["login_method"] = "email" },
-    personPropertiesToSet: new() { ["email"] = email },
-    personPropertiesToSetOnce: new() { ["first_login_method"] = "email" });
+var userId = UsersByAccount.GetOrAdd(accountKey, _ => Guid.NewGuid().ToString());
+var posthog = context.RequestServices.GetService<IPostHogClient>();
+if (posthog is not null)
+{
+    await posthog.IdentifyAsync(
+        userId,
+        personPropertiesToSet: personProperties,
+        personPropertiesToSetOnce: new Dictionary<string, object>
+        {
+            ["first_login_method"] = loginMethod,
+        },
+        cancellationToken: context.RequestAborted);
+
+    posthog.Capture(
+        userId,
+        "user_logged_in",
+        properties: new Dictionary<string, object> { ["login_method"] = loginMethod });
+}
 ```
 
 ### Signed-out visitors (Endpoints.cs)
 
-The `Visitor` helper returns the distinct id and whether the visitor is anonymous. Signed-in users (a `user_id` cookie) keep their stable user id. For everyone else it generates a random GUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and `EventProperties` sets `$process_person_profile` to `false` on their events so PostHog does not create a person profile for them.
+The `Visitor` helper returns the distinct id and whether the visitor is anonymous. Signed-in users (a `user_id` cookie) keep their stable UUID. For everyone else it generates a random GUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and `EventProperties` sets `$process_person_profile` to `false` on their events so PostHog does not create a person profile for them.
 
 ```csharp
 var (userId, anonymous) = Visitor(context);
+var posthog = context.RequestServices.GetService<IPostHogClient>();
 
-posthog.Capture(
+posthog?.Capture(
     userId,
     "burrito_considered",
     properties: EventProperties(anonymous, new() { ["total_considerations"] = count }));
@@ -118,10 +130,10 @@ Feature flags use the same visitor id, so flag evaluation works for anonymous vi
 
 ### Event tracking (Endpoints.cs)
 
-Capture a business event with the visitor's distinct id and an event property.
+Capture a business event with the visitor's distinct id and non-PII event properties.
 
 ```csharp
-posthog.Capture(
+posthog?.Capture(
     userId,
     "burrito_considered",
     properties: EventProperties(anonymous, new() { ["total_considerations"] = count }));
@@ -129,7 +141,7 @@ posthog.Capture(
 
 ### Feature flags (Endpoints.cs)
 
-Evaluate flags once per request with `EvaluateFlagsAsync`, then read individual flags off the returned snapshot with `IsEnabled`. This is the current API; the per-flag helpers such as `IsFeatureEnabledAsync` are deprecated.
+Evaluate flags once per request with `EvaluateFlagsAsync`, then read individual flags off the returned snapshot with `IsEnabled`. This is the current API, and the per-flag helpers such as `IsFeatureEnabledAsync` are deprecated.
 
 ```csharp
 var flags = await posthog.EvaluateFlagsAsync(
@@ -153,18 +165,20 @@ try
 }
 catch (Exception exception)
 {
-    posthog.CaptureException(
+    posthog?.CaptureException(
         exception,
         userId,
-        new Dictionary<string, object> { ["route"] = "/profile" });
+        EventProperties(anonymous, new() { ["route"] = "/profile" }));
 }
 ```
 
 ### Flush and shutdown (Program.cs)
 
-The client is a DI singleton, so the host disposes it on shutdown (Ctrl+C or SIGTERM). Disposal flushes the queued events before the process exits, so no extra code is needed in a long-running ASP.NET Core app. In serverless environments, call `await posthog.FlushAsync()` after each request instead.
+The client is a DI singleton when configured, so the host disposes it on shutdown (Ctrl+C or SIGTERM). Disposal flushes the queued events before the process exits, so no extra code is needed in a long-running ASP.NET Core app. In serverless environments, call `await posthog.FlushAsync()` after each request instead.
 
 ```csharp
+app.WarnIfPostHogUnconfigured();
+app.MapBurritoEndpoints();
 app.Run();
 ```
 
@@ -195,30 +209,35 @@ POSTHOG_HOST=https://us.i.posthog.com
 ## Endpoints.cs
 
 ```cs
+using System.Collections.Concurrent;
 using System.Net;
 using PostHog;
 
 public static class Endpoints
 {
+    // Maps each login identifier to a stable UUID so distinctId is never raw PII or a shared literal.
+    private static readonly ConcurrentDictionary<string, string> UsersByAccount =
+        new(StringComparer.OrdinalIgnoreCase);
+
     // Returns the distinct id for the request and whether the visitor is anonymous.
     //
-    // Signed-in users have a "user_id" cookie; that stable id is the join key for all
+    // Signed-in users have a "user_id" cookie, and that stable UUID is the join key for all
     // analytics and must match the id your frontend posthog.identify(...) call uses
     // so server- and client-side events land on the same person.
     //
     // Signed-out visitors get a random GUID stored in a cookie so it is reused for
-    // the rest of the visit. Never share one fixed id across visitors: they would
+    // the rest of the visit. Never share one fixed id across visitors because they would
     // all collapse into a single person.
     private static (string Id, bool Anonymous) Visitor(HttpContext context)
     {
-        if (context.Request.Cookies.TryGetValue("user_id", out var userId) && !string.IsNullOrEmpty(userId))
+        if (context.Request.Cookies.TryGetValue("user_id", out var userId) && !string.IsNullOrWhiteSpace(userId))
         {
-            return (userId, false);
+            return (userId.Trim(), false);
         }
 
-        if (context.Request.Cookies.TryGetValue("anon_id", out var anonId) && !string.IsNullOrEmpty(anonId))
+        if (context.Request.Cookies.TryGetValue("anon_id", out var anonId) && !string.IsNullOrWhiteSpace(anonId))
         {
-            return (anonId, true);
+            return (anonId.Trim(), true);
         }
 
         anonId = Guid.NewGuid().ToString();
@@ -250,13 +269,22 @@ public static class Endpoints
         app.MapGet("/", (HttpContext context) =>
         {
             var (userId, anonymous) = Visitor(context);
+            var authControls = anonymous
+                ? """
+                  <form method="POST" action="/login">
+                      <label>Email <input name="email" type="email" required placeholder="fan@example.com"></label>
+                      <button type="submit">Log in</button>
+                  </form>
+                  """
+                : """
+                  <form method="POST" action="/logout">
+                      <button type="submit">Log out</button>
+                  </form>
+                  """;
+
             return Page("Burrito app", $"""
             <p>{(anonymous ? "Not signed in, anonymous visitor" : "Signed in as")}: <strong>{Html(userId)}</strong></p>
-            <form method="POST" action="/login">
-                <label>User id <input name="user_id" value="burrito-fan-42"></label>
-                <label>Email <input name="email" value="fan@example.com"></label>
-                <button type="submit">Log in</button>
-            </form>
+            {authControls}
             <ul>
                 <li><a href="/burrito">Consider a burrito</a> (event tracking)</li>
                 <li><a href="/dashboard">Dashboard</a> (feature flag)</li>
@@ -265,32 +293,73 @@ public static class Endpoints
             """);
         });
 
-        // User identification: capture an event with person properties. The
-        // distinct id is the stable user id.
-        app.MapPost("/login", (HttpContext context, IPostHogClient posthog) =>
+        // User identification: map the login account to a stable UUID, identify person properties,
+        // and capture the login event without PII in event properties.
+        app.MapPost("/login", async (HttpContext context) =>
         {
-            var form = context.Request.Form;
-            var userId = form["user_id"].ToString();
-            if (string.IsNullOrEmpty(userId))
+            var form = await context.Request.ReadFormAsync();
+            var email = form["email"].ToString().Trim();
+            var username = form["username"].ToString().Trim();
+            var accountKey = !string.IsNullOrEmpty(email) ? email : username;
+
+            // Require a non-empty login identifier and never fall back to a shared hardcoded distinctId,
+            // otherwise blank logins merge unrelated visitors into one PostHog person profile.
+            if (string.IsNullOrEmpty(accountKey))
             {
-                userId = "burrito-fan-42";
+                return Results.BadRequest("An email or username is required to log in.");
             }
 
+            var userId = UsersByAccount.GetOrAdd(accountKey, _ => Guid.NewGuid().ToString());
             context.Response.Cookies.Append("user_id", userId, CookieOptions);
 
-            posthog.Capture(
-                userId,
-                "user_logged_in",
-                properties: new() { ["login_method"] = "email" },
-                personPropertiesToSet: new() { ["email"] = form["email"].ToString() },
-                personPropertiesToSetOnce: new() { ["first_login_method"] = "email" });
+            var posthog = context.RequestServices.GetService<IPostHogClient>();
+            if (posthog is not null)
+            {
+                var personProperties = new Dictionary<string, object>();
+                if (!string.IsNullOrEmpty(email))
+                {
+                    personProperties["email"] = email;
+                }
+                if (!string.IsNullOrEmpty(username))
+                {
+                    personProperties["username"] = username;
+                }
 
+                var loginMethod = !string.IsNullOrEmpty(email) ? "email" : "username";
+                await posthog.IdentifyAsync(
+                    userId,
+                    personPropertiesToSet: personProperties,
+                    personPropertiesToSetOnce: new Dictionary<string, object>
+                    {
+                        ["first_login_method"] = loginMethod,
+                    },
+                    cancellationToken: context.RequestAborted);
+
+                posthog.Capture(
+                    userId,
+                    "user_logged_in",
+                    properties: new Dictionary<string, object> { ["login_method"] = loginMethod });
+            }
+
+            return Results.Redirect("/");
+        }).DisableAntiforgery();
+
+        app.MapPost("/logout", (HttpContext context) =>
+        {
+            // Only capture user_logged_out when a signed-in user session actually exists.
+            if (context.Request.Cookies.TryGetValue("user_id", out var userId) && !string.IsNullOrWhiteSpace(userId))
+            {
+                var posthog = context.RequestServices.GetService<IPostHogClient>();
+                posthog?.Capture(userId.Trim(), "user_logged_out");
+            }
+
+            context.Response.Cookies.Delete("user_id", CookieOptions);
             return Results.Redirect("/");
         }).DisableAntiforgery();
 
         // Event tracking: capture a business event with the visitor's distinct id
         // and an event property.
-        app.MapGet("/burrito", (HttpContext context, IPostHogClient posthog) =>
+        app.MapGet("/burrito", (HttpContext context) =>
         {
             var (userId, anonymous) = Visitor(context);
 
@@ -299,7 +368,8 @@ public static class Endpoints
                 : 1;
             context.Response.Cookies.Append("burrito_count", count.ToString(), CookieOptions);
 
-            posthog.Capture(
+            var posthog = context.RequestServices.GetService<IPostHogClient>();
+            posthog?.Capture(
                 userId,
                 "burrito_considered",
                 properties: EventProperties(anonymous, new() { ["total_considerations"] = count }));
@@ -313,25 +383,29 @@ public static class Endpoints
 
         // Feature flags: evaluate once per request, then read flags off the
         // returned snapshot.
-        app.MapGet("/dashboard", async (HttpContext context, IPostHogClient posthog, ILogger<Program> logger) =>
+        app.MapGet("/dashboard", async (HttpContext context, ILogger<Program> logger) =>
         {
             var (userId, _) = Visitor(context);
+            var posthog = context.RequestServices.GetService<IPostHogClient>();
 
             var showNewFeature = false;
-            try
+            if (posthog is not null)
             {
-                var flags = await posthog.EvaluateFlagsAsync(
-                    userId,
-                    options: new AllFeatureFlagsOptions
-                    {
-                        FlagKeysToEvaluate = ["new-dashboard-feature"],
-                    });
-                showNewFeature = flags.IsEnabled("new-dashboard-feature");
-            }
-            catch (Exception exception)
-            {
-                // A failed flag evaluation should never take the page down.
-                logger.LogError(exception, "Feature flag evaluation failed");
+                try
+                {
+                    var flags = await posthog.EvaluateFlagsAsync(
+                        userId,
+                        options: new AllFeatureFlagsOptions
+                        {
+                            FlagKeysToEvaluate = ["new-dashboard-feature"],
+                        });
+                    showNewFeature = flags.IsEnabled("new-dashboard-feature");
+                }
+                catch (Exception exception)
+                {
+                    // A failed flag evaluation should never take the page down.
+                    logger.LogError(exception, "Feature flag evaluation failed");
+                }
             }
 
             var body = showNewFeature
@@ -347,9 +421,10 @@ public static class Endpoints
 
         // Error tracking: catch an exception and report it with CaptureException.
         // The app keeps serving.
-        app.MapGet("/profile", (HttpContext context, IPostHogClient posthog, ILogger<Program> logger) =>
+        app.MapGet("/profile", (HttpContext context, ILogger<Program> logger) =>
         {
             var (userId, anonymous) = Visitor(context);
+            var posthog = context.RequestServices.GetService<IPostHogClient>();
 
             var caught = "";
             try
@@ -361,7 +436,7 @@ public static class Endpoints
                 caught = exception.Message;
                 logger.LogError(exception, "Profile risky operation failed");
 
-                posthog.CaptureException(
+                posthog?.CaptureException(
                     exception,
                     userId,
                     EventProperties(anonymous, new() { ["route"] = "/profile" }));
@@ -419,29 +494,36 @@ using PostHog;
 
 public static class PostHogSetup
 {
-    // Registers the single PostHog client for the app. The SDK reads the "PostHog"
-    // configuration section, so we map our environment variables onto it.
-    public static void AddPostHogFromEnvironment(this WebApplicationBuilder builder)
+    // Registers the single PostHog client for the app when POSTHOG_PROJECT_TOKEN is set.
+    public static bool AddPostHogFromEnvironment(this WebApplicationBuilder builder)
     {
-        var projectToken = Environment.GetEnvironmentVariable("POSTHOG_PROJECT_TOKEN");
-        var host = Environment.GetEnvironmentVariable("POSTHOG_HOST");
-
-        // A blank token never breaks the app: the SDK logs an error and turns every
-        // call into a no-op, so we only add a clearer hint in Development.
-        if (string.IsNullOrWhiteSpace(projectToken) && builder.Environment.IsDevelopment())
+        // Read the project token optionally and never register PostHog with a blank or fallback token,
+        // so unconfigured environments skip SDK initialization cleanly.
+        var projectToken = Environment.GetEnvironmentVariable("POSTHOG_PROJECT_TOKEN")?.Trim();
+        if (string.IsNullOrWhiteSpace(projectToken))
         {
-            Console.WriteLine(
-                "WARNING: POSTHOG_PROJECT_TOKEN is not set. PostHog is disabled and no events " +
-                "will be delivered. Set it in your environment (see .env.example) to enable analytics.");
+            return false;
         }
+
+        var host = Environment.GetEnvironmentVariable("POSTHOG_HOST")?.Trim();
 
         builder.Configuration["PostHog:ProjectToken"] = projectToken;
         builder.Configuration["PostHog:HostUrl"] = string.IsNullOrWhiteSpace(host)
             ? "https://us.i.posthog.com"
             : host;
 
-        // Registers IPostHogClient as a singleton: one client for the whole app.
+        // Registers IPostHogClient as a singleton, one client for the whole app.
         builder.AddPostHog();
+        return true;
+    }
+
+    public static void WarnIfPostHogUnconfigured(this WebApplication app)
+    {
+        if (app.Services.GetService<IPostHogClient>() is null && !app.Environment.IsProduction())
+        {
+            app.Logger.LogWarning(
+                "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured");
+        }
     }
 }
 
@@ -455,8 +537,9 @@ public static class PostHogSetup
 // A tiny "burrito app" that mirrors the other PostHog example apps. Each route
 // shows one server-side integration point:
 //
-//   /           home / login form
-//   /login      user identification (capture with person properties)
+//   /           home and login form
+//   /login      user identification (IdentifyAsync and Capture)
+//   /logout     clear the signed-in session cookie
 //   /burrito    event tracking (burrito_considered)
 //   /dashboard  feature flags (new-dashboard-feature via EvaluateFlagsAsync)
 //   /profile    error tracking (CaptureException)
@@ -467,11 +550,12 @@ builder.WebHost.UseUrls("http://localhost:8000");
 builder.AddPostHogFromEnvironment();
 
 var app = builder.Build();
+app.WarnIfPostHogUnconfigured();
 
 app.MapBurritoEndpoints();
 
-// The PostHog client is a DI singleton. When the host shuts down (Ctrl+C or
-// SIGTERM) it disposes the client, which flushes any queued events first.
+// The PostHog client is a DI singleton when configured. When the host shuts down
+// (Ctrl+C or SIGTERM) it disposes the client, which flushes any queued events first.
 app.Run();
 
 ```

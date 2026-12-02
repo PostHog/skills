@@ -15,137 +15,127 @@ Canonical URL: https://posthog.com/docs/error-tracking/installation/hono
 - [Verify error tracking](#verify-error-tracking)
 - [Upload source maps](#upload-source-maps)
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog Node.js library using your package manager:
 
-    Install the PostHog Node.js library using your package manager:
+### npm
 
-    ### npm
+```bash
+npm install posthog-node@6
+```
 
-    ```bash
-    npm install posthog-node@6
-    ```
+### yarn
 
-    ### yarn
+```bash
+yarn add posthog-node@6
+```
 
-    ```bash
-    yarn add posthog-node@6
-    ```
+### pnpm
 
-    ### pnpm
+```bash
+pnpm add posthog-node@6
+```
 
-    ```bash
-    pnpm add posthog-node@6
-    ```
+### bun
 
-    ### bun
+```bash
+bun add posthog-node@6
+```
 
-    ```bash
-    bun add posthog-node@6
-    ```
+## Initialize PostHog
 
-2.  2
+Required
 
-    ## Initialize PostHog
+Initialize the PostHog client with your project token:
 
-    Required
+Node.js
 
-    Initialize the PostHog client with your project token:
+```javascript
+import { PostHog } from 'posthog-node'
 
-    Node.js
+const client = new PostHog(
+    '<ph_project_token>',
+    {
+        host: 'https://us.i.posthog.com'
+    }
+)
+```
 
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    
-    const client = new PostHog(
-        '<ph_project_token>',
-        {
-            host: 'https://us.i.posthog.com'
-        }
-    )
-    ```
+## Send an event
 
-3.  3
+Recommended
 
-    ## Send an event
+Once installed, you can manually send events to test your integration:
 
-    Recommended
+Node.js
 
-    Once installed, you can manually send events to test your integration:
+```javascript
+client.capture({
+    distinctId: 'distinct_id_of_the_user',
+    event: 'event_name',
+    properties: {
+        property1: 'value',
+        property2: 'value',
+    },
+})
 
-    Node.js
+// The client sends events in batches. Call shutdown() before the process
+// exits so that queued events are sent. In a long-running server, call it
+// once when the server stops.
+await client.shutdown()
+```
 
-    ```javascript
-    client.capture({
-        distinctId: 'distinct_id_of_the_user',
-        event: 'event_name',
-        properties: {
-            property1: 'value',
-            property2: 'value',
-        },
-    })
-    
-    // The client sends events in batches. Call shutdown() before the process
-    // exits so that queued events are sent. In a long-running server, call it
-    // once when the server stops.
-    await client.shutdown()
-    ```
+## Exception handling example
 
-4.  4
+Required
 
-    ## Exception handling example
+Hono uses [`app.onError`](https://hono.dev/docs/api/exception#handling-httpexception) to handle uncaught exceptions. You can take advantage of this for error tracking.
 
-    Required
+Remember to **export** your [project token](https://app.posthog.com/settings/project#variables) as an environment variable.
 
-    Hono uses [`app.onError`](https://hono.dev/docs/api/exception#handling-httpexception) to handle uncaught exceptions. You can take advantage of this for error tracking.
+index.ts
 
-    Remember to **export** your [project token](https://app.posthog.com/settings/project#variables) as an environment variable.
+```typescript
+import { PostHog } from 'posthog-node'
+const posthog = new PostHog(process.env.POSTHOG_TOKEN!, { host: 'https://us.i.posthog.com' })
+app.onError(async (err, c) => {
+  posthog.captureException(err, {
+    distinctId: 'user_distinct_id_with_err_rethrow',
+    properties: {
+      path: c.req.path,
+      method: c.req.method,
+      url: c.req.url,
+      headers: c.req.header(),
+      // ... other properties
+    },
+  })
+  await posthog.flush()
+  // other error handling logic
+  return c.text('Internal Server Error', 500)
+})
+```
 
-    index.ts
+## Verify error tracking
 
-    ```typescript
-    import { PostHog } from 'posthog-node'
-    const posthog = new PostHog(process.env.POSTHOG_TOKEN!, { host: 'https://us.i.posthog.com' })
-    app.onError(async (err, c) => {
-      posthog.captureException(err, {
-        distinctId: 'user_distinct_id_with_err_rethrow',
-        properties: {
-          path: c.req.path,
-          method: c.req.method,
-          url: c.req.url,
-          headers: c.req.header(),
-          // ... other properties
-        },
-      })
-      await posthog.flush()
-      // other error handling logic
-      return c.text('Internal Server Error', 500)
-    })
-    ```
+Recommended
 
-5.  ## Verify error tracking
+*Confirm events are being sent to PostHog*
 
-    Recommended
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    *Confirm events are being sent to PostHog*
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+## Upload source maps
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+Required
 
-6.  5
+Great, you're capturing exceptions! If you serve minified bundles, the next step is to upload source maps to generate accurate stack traces.
 
-    ## Upload source maps
+Let's continue to the next section.
 
-    Required
-
-    Great, you're capturing exceptions! If you serve minified bundles, the next step is to upload source maps to generate accurate stack traces.
-
-    Let's continue to the next section.
-
-    [Upload source maps](https://posthog.com/docs/error-tracking/upload-source-maps.md)
+[Upload source maps](https://posthog.com/docs/error-tracking/upload-source-maps.md)

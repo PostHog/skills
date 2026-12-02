@@ -59,112 +59,106 @@ This guide requires a project deployed on Vercel.
 
 ## Setup
 
-1.  1
+## Create vercel.json
 
-    ## Create vercel.json
+In your project root, create or update `vercel.json`:
 
-    In your project root, create or update `vercel.json`:
+### US
 
-    ### US
-
-    ```json
+```json
+{
+  "rewrites": [
     {
-      "rewrites": [
-        {
-          "source": "/yourpath/static/:path(.*)",
-          "destination": "https://us-assets.i.posthog.com/static/:path"
-        },
-        {
-          "source": "/yourpath/array/:path(.*)",
-          "destination": "https://us-assets.i.posthog.com/array/:path"
-        },
-        {
-          "source": "/yourpath/:path(.*)",
-          "destination": "https://us.i.posthog.com/:path"
-        }
-      ]
-    }
-    ```
-
-    ### EU
-
-    ```json
+      "source": "/yourpath/static/:path(.*)",
+      "destination": "https://us-assets.i.posthog.com/static/:path"
+    },
     {
-      "rewrites": [
-        {
-          "source": "/yourpath/static/:path(.*)",
-          "destination": "https://eu-assets.i.posthog.com/static/:path"
-        },
-        {
-          "source": "/yourpath/array/:path(.*)",
-          "destination": "https://eu-assets.i.posthog.com/array/:path"
-        },
-        {
-          "source": "/yourpath/:path(.*)",
-          "destination": "https://eu.i.posthog.com/:path"
-        }
-      ]
+      "source": "/yourpath/array/:path(.*)",
+      "destination": "https://us-assets.i.posthog.com/array/:path"
+    },
+    {
+      "source": "/yourpath/:path(.*)",
+      "destination": "https://us.i.posthog.com/:path"
     }
-    ```
+  ]
+}
+```
 
-    Here's what each part does:
+### EU
 
-    -   The first rewrite routes `/yourpath/static/*` requests to PostHog's asset server. This serves the JavaScript SDK and other static files.
-    -   The second rewrite routes `/yourpath/array/*` requests to PostHog's asset server. This serves the remote config (e.g., `/array/<token>/config.js`) with proper `cache-control` headers. Without this rule, remote config requests fall through to the main API, which strips cache headers and can cause browsers to use stale SDK config.
-    -   The third rewrite routes all other `/yourpath/*` requests to PostHog's main API. This handles event capture, Feature flags, and session recordings.
-    -   The `:path(.*)` syntax captures everything after the matched prefix and passes it to the destination URL.
+```json
+{
+  "rewrites": [
+    {
+      "source": "/yourpath/static/:path(.*)",
+      "destination": "https://eu-assets.i.posthog.com/static/:path"
+    },
+    {
+      "source": "/yourpath/array/:path(.*)",
+      "destination": "https://eu-assets.i.posthog.com/array/:path"
+    },
+    {
+      "source": "/yourpath/:path(.*)",
+      "destination": "https://eu.i.posthog.com/:path"
+    }
+  ]
+}
+```
 
-    The specific path rewrites must come before the catch-all. Vercel evaluates rewrites in order, so if the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` before the path-specific rules.
+Here's what each part does:
 
-    See [Vercel's rewrites documentation](https://vercel.com/docs/projects/project-configuration#rewrites) for more details.
+-   The first rewrite routes `/yourpath/static/*` requests to PostHog's asset server. This serves the JavaScript SDK and other static files.
+-   The second rewrite routes `/yourpath/array/*` requests to PostHog's asset server. This serves the remote config (e.g., `/array/<token>/config.js`) with proper `cache-control` headers. Without this rule, remote config requests fall through to the main API, which strips cache headers and can cause browsers to use stale SDK config.
+-   The third rewrite routes all other `/yourpath/*` requests to PostHog's main API. This handles event capture, Feature flags, and session recordings.
+-   The `:path(.*)` syntax captures everything after the matched prefix and passes it to the destination URL.
 
-2.  2
+The specific path rewrites must come before the catch-all. Vercel evaluates rewrites in order, so if the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` before the path-specific rules.
 
-    ## Update your PostHog SDK
+See [Vercel's rewrites documentation](https://vercel.com/docs/projects/project-configuration#rewrites) for more details.
 
-    In your application code, update your PostHog initialization:
+## Update your PostHog SDK
 
-    ### US
+In your application code, update your PostHog initialization:
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+### US
 
-    ### EU
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+### EU
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-3.  3
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
 
-    ## Deploy to Vercel
+## Deploy to Vercel
 
-    Commit and push your changes. The rewrites become active once deployed.
+Commit and push your changes. The rewrites become active once deployed.
 
-    You can verify the configuration in your Vercel dashboard under **Project Settings** → **Functions** → **Rewrites**.
+You can verify the configuration in your Vercel dashboard under **Project Settings** → **Functions** → **Rewrites**.
 
-4.  ## Verify your setup
+## Verify your setup
 
-    Checkpoint
+Checkpoint
 
-    Confirm events are flowing through your proxy:
+Confirm events are flowing through your proxy:
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 **Cookies being forwarded to PostHog**
 

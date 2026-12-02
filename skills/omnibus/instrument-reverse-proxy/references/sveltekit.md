@@ -54,207 +54,201 @@ This guide requires a SvelteKit project with SSR enabled (the default).
 
 ## Setup
 
-1.  1
+## Create the server hook
 
-    ## Create the server hook
+Create a file at `src/hooks.server.ts`:
 
-    Create a file at `src/hooks.server.ts`:
+### US
 
-    ### US
+```typescript
+import type { Handle } from '@sveltejs/kit'
 
-    ```typescript
-    import type { Handle } from '@sveltejs/kit'
-    
-    export const handle: Handle = async ({ event, resolve }) => {
-      const { pathname } = event.url
-    
-      if (pathname.startsWith('/yourpath')) {
-        const useAssetHost = pathname.startsWith('/yourpath/static/') || pathname.startsWith('/yourpath/array/')
-        const hostname = useAssetHost
-          ? 'us-assets.i.posthog.com'
-          : 'us.i.posthog.com'
-    
-        const url = new URL(event.request.url)
-        url.protocol = 'https:'
-        url.hostname = hostname
-        url.port = '443'
-        url.pathname = pathname.replace(/^\/yourpath/, '')
-    
-        const headers = new Headers(event.request.headers)
-        headers.set('host', hostname)
-        // Remove cookies before forwarding to PostHog
-        headers.delete('cookie')
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
-          headers.delete('authorization')
-        }
-        headers.set('accept-encoding', '')
-    
-        // Forward client IP for geolocation
-        const clientIp = event.request.headers.get('x-forwarded-for') || event.getClientAddress()
-        if (clientIp) {
-          headers.set('x-forwarded-for', clientIp)
-        }
-    
-        const response = await fetch(url.toString(), {
-          method: event.request.method,
-          headers,
-          body: event.request.body,
-          // @ts-ignore - duplex is required for streaming request bodies
-          duplex: 'half'
-        })
-    
-        return response
-      }
-    
-      return resolve(event)
+export const handle: Handle = async ({ event, resolve }) => {
+  const { pathname } = event.url
+
+  if (pathname.startsWith('/yourpath')) {
+    const useAssetHost = pathname.startsWith('/yourpath/static/') || pathname.startsWith('/yourpath/array/')
+    const hostname = useAssetHost
+      ? 'us-assets.i.posthog.com'
+      : 'us.i.posthog.com'
+
+    const url = new URL(event.request.url)
+    url.protocol = 'https:'
+    url.hostname = hostname
+    url.port = '443'
+    url.pathname = pathname.replace(/^\/yourpath/, '')
+
+    const headers = new Headers(event.request.headers)
+    headers.set('host', hostname)
+    // Remove cookies before forwarding to PostHog
+    headers.delete('cookie')
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
+      headers.delete('authorization')
     }
-    ```
+    headers.set('accept-encoding', '')
 
-    ### EU
-
-    ```typescript
-    import type { Handle } from '@sveltejs/kit'
-    
-    export const handle: Handle = async ({ event, resolve }) => {
-      const { pathname } = event.url
-    
-      if (pathname.startsWith('/yourpath')) {
-        const useAssetHost = pathname.startsWith('/yourpath/static/') || pathname.startsWith('/yourpath/array/')
-        const hostname = useAssetHost
-          ? 'eu-assets.i.posthog.com'
-          : 'eu.i.posthog.com'
-    
-        const url = new URL(event.request.url)
-        url.protocol = 'https:'
-        url.hostname = hostname
-        url.port = '443'
-        url.pathname = pathname.replace(/^\/yourpath/, '')
-    
-        const headers = new Headers(event.request.headers)
-        headers.set('host', hostname)
-        // Remove cookies before forwarding to PostHog
-        headers.delete('cookie')
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
-          headers.delete('authorization')
-        }
-        headers.set('accept-encoding', '')
-    
-        // Forward client IP for geolocation
-        const clientIp = event.request.headers.get('x-forwarded-for') || event.getClientAddress()
-        if (clientIp) {
-          headers.set('x-forwarded-for', clientIp)
-        }
-    
-        const response = await fetch(url.toString(), {
-          method: event.request.method,
-          headers,
-          body: event.request.body,
-          // @ts-ignore - duplex is required for streaming request bodies
-          duplex: 'half'
-        })
-    
-        return response
-      }
-    
-      return resolve(event)
+    // Forward client IP for geolocation
+    const clientIp = event.request.headers.get('x-forwarded-for') || event.getClientAddress()
+    if (clientIp) {
+      headers.set('x-forwarded-for', clientIp)
     }
-    ```
 
-    Here's what the code does:
+    const response = await fetch(url.toString(), {
+      method: event.request.method,
+      headers,
+      body: event.request.body,
+      // @ts-ignore - duplex is required for streaming request bodies
+      duplex: 'half'
+    })
 
-    -   Intercepts requests starting with `/yourpath`
-    -   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
-    -   Sets the `host` header so PostHog can route the request correctly
-    -   Forwards the client's IP address for accurate geolocation
-    -   Passes non-matching requests to the normal SvelteKit request handler
+    return response
+  }
 
-    See [SvelteKit's hooks documentation](https://kit.svelte.dev/docs/hooks#server-hooks) for more details.
+  return resolve(event)
+}
+```
 
-2.  2
+### EU
 
-    ## Update your PostHog SDK
+```typescript
+import type { Handle } from '@sveltejs/kit'
 
-    In your SvelteKit app, initialize PostHog with your proxy path. Create or update your PostHog setup:
+export const handle: Handle = async ({ event, resolve }) => {
+  const { pathname } = event.url
 
-    ### US
+  if (pathname.startsWith('/yourpath')) {
+    const useAssetHost = pathname.startsWith('/yourpath/static/') || pathname.startsWith('/yourpath/array/')
+    const hostname = useAssetHost
+      ? 'eu-assets.i.posthog.com'
+      : 'eu.i.posthog.com'
 
-    ```typescript
-    // src/lib/posthog.ts
-    import posthog from 'posthog-js'
-    import { browser } from '$app/environment'
-    
-    export function initPostHog() {
-      if (!browser) return
-    
-      posthog.init(import.meta.env.VITE_POSTHOG_PROJECT_TOKEN, {
-        api_host: '/yourpath',
-        ui_host: 'https://us.posthog.com',
-        persistence: 'localStorage'
-      })
+    const url = new URL(event.request.url)
+    url.protocol = 'https:'
+    url.hostname = hostname
+    url.port = '443'
+    url.pathname = pathname.replace(/^\/yourpath/, '')
+
+    const headers = new Headers(event.request.headers)
+    headers.set('host', hostname)
+    // Remove cookies before forwarding to PostHog
+    headers.delete('cookie')
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
+      headers.delete('authorization')
     }
-    ```
+    headers.set('accept-encoding', '')
 
-    ### EU
-
-    ```typescript
-    // src/lib/posthog.ts
-    import posthog from 'posthog-js'
-    import { browser } from '$app/environment'
-    
-    export function initPostHog() {
-      if (!browser) return
-    
-      posthog.init(import.meta.env.VITE_POSTHOG_PROJECT_TOKEN, {
-        api_host: '/yourpath',
-        ui_host: 'https://eu.posthog.com',
-        persistence: 'localStorage'
-      })
+    // Forward client IP for geolocation
+    const clientIp = event.request.headers.get('x-forwarded-for') || event.getClientAddress()
+    if (clientIp) {
+      headers.set('x-forwarded-for', clientIp)
     }
-    ```
 
-    Then call it from your root layout:
+    const response = await fetch(url.toString(), {
+      method: event.request.method,
+      headers,
+      body: event.request.body,
+      // @ts-ignore - duplex is required for streaming request bodies
+      duplex: 'half'
+    })
 
-    ```html
-    <!-- src/routes/+layout.svelte -->
-    <script>
-      import { onMount } from 'svelte'
-      import { initPostHog } from '$lib/posthog'
-    
-      onMount(() => {
-        initPostHog()
-      })
-    </script>
-    
-    <slot />
-    ```
+    return response
+  }
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+  return resolve(event)
+}
+```
 
-3.  3
+Here's what the code does:
 
-    ## Deploy your changes
+-   Intercepts requests starting with `/yourpath`
+-   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
+-   Sets the `host` header so PostHog can route the request correctly
+-   Forwards the client's IP address for accurate geolocation
+-   Passes non-matching requests to the normal SvelteKit request handler
 
-    Commit and push your changes. The server hook will be active once deployed.
+See [SvelteKit's hooks documentation](https://kit.svelte.dev/docs/hooks#server-hooks) for more details.
 
-    In development, restart your dev server after creating the hook file.
+## Update your PostHog SDK
 
-4.  ## Verify your setup
+In your SvelteKit app, initialize PostHog with your proxy path. Create or update your PostHog setup:
 
-    Checkpoint
+### US
 
-    Confirm events are flowing through your proxy:
+```typescript
+// src/lib/posthog.ts
+import posthog from 'posthog-js'
+import { browser } from '$app/environment'
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+export function initPostHog() {
+  if (!browser) return
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+  posthog.init(import.meta.env.VITE_POSTHOG_PROJECT_TOKEN, {
+    api_host: '/yourpath',
+    ui_host: 'https://us.posthog.com',
+    persistence: 'localStorage'
+  })
+}
+```
+
+### EU
+
+```typescript
+// src/lib/posthog.ts
+import posthog from 'posthog-js'
+import { browser } from '$app/environment'
+
+export function initPostHog() {
+  if (!browser) return
+
+  posthog.init(import.meta.env.VITE_POSTHOG_PROJECT_TOKEN, {
+    api_host: '/yourpath',
+    ui_host: 'https://eu.posthog.com',
+    persistence: 'localStorage'
+  })
+}
+```
+
+Then call it from your root layout:
+
+```html
+<!-- src/routes/+layout.svelte -->
+<script>
+  import { onMount } from 'svelte'
+  import { initPostHog } from '$lib/posthog'
+
+  onMount(() => {
+    initPostHog()
+  })
+</script>
+
+<slot />
+```
+
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+
+## Deploy your changes
+
+Commit and push your changes. The server hook will be active once deployed.
+
+In development, restart your dev server after creating the hook file.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 
@@ -287,7 +281,7 @@ The code above handles this by checking both `x-forwarded-for` from the incoming
 
 This proxy works with these SvelteKit adapters:
 
--   **adapter-node:** Works out of the box
+-   **adapter-node:** Rejects request bodies over 512 KB by default, and session recordings are often larger. Raise the limit with the `BODY_SIZE_LIMIT` environment variable, for example `BODY_SIZE_LIMIT=64M`.
 -   **adapter-vercel:** Works with SSR enabled
 -   **adapter-netlify:** Works with SSR enabled
 -   **adapter-cloudflare:** Works with SSR enabled

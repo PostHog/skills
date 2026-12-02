@@ -14,9 +14,9 @@ A React Native Expo app demonstrating PostHog product analytics integration with
 ## Features
 
 - **Product Analytics**: Full PostHog integration with event tracking
-- **Autocapture**: Touch events and screen tracking
+- **Autocapture**: Touch events and manual Expo Router screen tracking
 - **Error Tracking**: Manual exception capture with `captureException`
-- **User Authentication**: Demo login with PostHog user identification
+- **User Authentication**: Demo login with stable user ID identification and session restore
 - **Session Persistence**: AsyncStorage for session management
 - **Modern React**: React 19 with React Compiler for automatic memoization
 - **File-based Routing**: Expo Router for navigation
@@ -27,20 +27,20 @@ A React Native Expo app demonstrating PostHog product analytics integration with
 ```
 example-apps/expo/
 ├── app/                          # Expo Router screens (file-based routing)
-│   ├── _layout.tsx               # Root layout with PostHogProvider + AuthProvider
+│   ├── _layout.tsx               # Root layout with conditional PostHogProvider + AuthProvider
 │   ├── index.tsx                 # Home screen (login/welcome)
 │   ├── burrito.tsx               # Burrito consideration screen
 │   └── profile.tsx               # User profile screen
 ├── src/
 │   ├── config/
-│   │   └── posthog.ts            # PostHog client configuration
+│   │   └── posthog.ts            # Optional PostHog client configuration
 │   ├── contexts/
 │   │   └── AuthContext.tsx       # Authentication context with PostHog
 │   ├── services/
 │   │   └── storage.ts            # AsyncStorage wrapper
 │   └── styles/
 │       └── theme.ts              # Shared style constants
-├── app.json                      # Expo configuration
+├── app.config.js                 # Expo configuration reading POSTHOG_* env vars
 ├── babel.config.js               # Babel config with React Compiler
 ├── eslint.config.js              # ESLint flat config
 ├── package.json                  # Dependencies
@@ -56,20 +56,12 @@ example-apps/expo/
 - iOS: Xcode (for iOS Simulator)
 - Android: Android Studio with emulator
 
-**For Android builds:** Set environment variables (required):
+**For Android builds:** Set environment variables in `~/.zshrc` or `~/.bashrc`:
 
-Add to `~/.zshrc` or `~/.bashrc`:
 ```bash
-# Java from Android Studio (required for Gradle)
 export JAVA_HOME="<path-to-android-studio-jdk>"
-
-# Android SDK location
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 ```
-
-Examples:
-- `export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`
-- `export ANDROID_HOME="$HOME/Library/Android/sdk"`
 
 Then run `source ~/.zshrc` to apply.
 
@@ -81,7 +73,7 @@ Then run `source ~/.zshrc` to apply.
    npm install
    ```
 
-2. Configure PostHog (optional):
+2. Configure PostHog:
    ```bash
    cp .env.example .env
    # Edit .env with your PostHog project token
@@ -95,13 +87,8 @@ Then run `source ~/.zshrc` to apply.
 ### Running the App
 
 ```bash
-# Start development server
 npx expo start
-
-# Run on iOS Simulator
 npx expo run:ios
-
-# Run on Android Emulator
 npx expo run:android
 ```
 
@@ -109,54 +96,84 @@ npx expo run:android
 
 ### Configuration
 
-PostHog is configured in `src/config/posthog.ts` using environment variables from `app.json`:
+PostHog is configured in `src/config/posthog.ts` using build-time environment variables exposed via `app.config.js` extras. When `POSTHOG_PROJECT_TOKEN` is missing or empty, `posthog` is `null`, development builds log an error, and `<PostHogProvider>` is skipped rather than constructing `PostHog` with a placeholder token:
 
 ```typescript
+import PostHog from 'posthog-react-native'
 import Constants from 'expo-constants'
 
-const projectToken = Constants.expoConfig?.extra?.posthogProjectToken
+const rawProjectToken = Constants.expoConfig?.extra?.posthogProjectToken as string | undefined
+const token = rawProjectToken?.trim() || undefined
+const rawHost = Constants.expoConfig?.extra?.posthogHost as string | undefined
+const host = rawHost?.trim() || 'https://us.i.posthog.com'
+
+if (!token && __DEV__) {
+  console.error(
+    'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured'
+  )
+}
+
+export const posthog: PostHog | null = token
+  ? new PostHog(token, {
+      host,
+      captureAppLifecycleEvents: true,
+    })
+  : null
+
+if (posthog && __DEV__) {
+  posthog.debug(true)
+}
 ```
 
 ### Event Tracking
 
-Events are captured with properties:
+Events carry non-PII context properties, guarded with optional chaining when PostHog is unconfigured:
 
 ```typescript
-posthog.capture('burrito_considered', {
+posthog?.capture('burrito_considered', {
   total_considerations: count,
-  username: user.username,
 })
 ```
 
 ### User Identification
 
-Users are identified on login:
+Users are identified with a stable `userData.id` both on login and when restoring a saved session on app launch, keeping `username` in `$set` person properties and out of `capture()` event properties:
 
 ```typescript
-posthog.identify(username, {
-  $set: { username },
+posthog?.identify(userData.id, {
+  $set: { username: trimmedUsername },
   $set_once: { first_login_date: new Date().toISOString() },
+})
+
+posthog?.capture('user_logged_in', {
+  login_method: 'username',
+  is_new_user: isNewUser,
 })
 ```
 
 ### Screen Tracking
 
-Manual screen tracking with Expo Router:
+Manual screen tracking with Expo Router avoids spreading raw route params that could contain PII:
 
 ```typescript
 useEffect(() => {
-  posthog.screen(pathname, {
-    previous_screen: previousPathname.current,
-  })
+  if (previousPathname.current !== pathname) {
+    posthog?.screen(pathname, {
+      previous_screen: previousPathname.current ?? null,
+    })
+    previousPathname.current = pathname
+  }
 }, [pathname])
 ```
 
 ### Error Tracking
 
-Manual exception capture:
+Manual exception capture without PII properties:
 
 ```typescript
-posthog.captureException(error)
+posthog?.captureException(error, {
+  screen: 'Profile',
+})
 ```
 
 ## Modern React Features
@@ -167,7 +184,7 @@ Automatic memoization is enabled via `babel-plugin-react-compiler`. No need for 
 
 ### React 19 `use` API
 
-The `useAuth` hook uses the new `use` API for context:
+The `useAuth` hook uses the `use` API for context:
 
 ```typescript
 export function useAuth() {
@@ -181,13 +198,13 @@ export function useAuth() {
 
 ### New Architecture
 
-Enabled in `app.json` for better performance:
+Enabled in `app.config.js` for better performance:
 
-```json
-{
-  "expo": {
-    "newArchEnabled": true
-  }
+```javascript
+export default {
+  expo: {
+    newArchEnabled: true,
+  },
 }
 ```
 
@@ -196,35 +213,22 @@ Enabled in `app.json` for better performance:
 Use EAS Build for production builds:
 
 ```bash
-# Install EAS CLI
 npm install -g eas-cli
-
-# Configure EAS
 eas build:configure
-
-# Build for iOS
 eas build --platform ios
-
-# Build for Android
 eas build --platform android
 ```
 
-## Performance Debugging
-
-1. Press `J` in Expo CLI to open Chrome DevTools
-2. Go to: **Profiler > [Gear icon] > "Highlight updates when components render"**
-3. Interact with your app to see which components re-render
-
 ## Tech Stack
 
-- **Expo SDK 54** - Managed workflow
-- **React 19** - Latest React with Compiler support
-- **React Native 0.81** - Latest stable
-- **Expo Router 6** - File-based navigation
-- **PostHog** - Product analytics
-- **TypeScript** - Strict mode enabled
-- **React Native Reanimated** - Smooth animations
-- **React Native Gesture Handler** - Native gestures
+- **Expo SDK 54**, managed workflow
+- **React 19**, latest React with Compiler support
+- **React Native 0.81**, latest stable
+- **Expo Router 6**, file-based navigation
+- **PostHog**, product analytics
+- **TypeScript**, strict mode enabled
+- **React Native Reanimated**, smooth animations
+- **React Native Gesture Handler**, native gestures
 
 ## License
 
@@ -235,7 +239,7 @@ MIT
 ## .env.example
 
 ```example
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -303,7 +307,7 @@ export default {
 ## app/_layout.tsx
 
 ```tsx
-import { Stack, usePathname, useGlobalSearchParams } from 'expo-router'
+import { Stack, usePathname } from 'expo-router'
 import { useEffect, useRef } from 'react'
 import { StatusBar } from 'expo-status-bar'
 import { PostHogProvider } from 'posthog-react-native'
@@ -316,51 +320,55 @@ import { colors } from '../src/styles/theme'
 
 export default function RootLayout() {
   const pathname = usePathname()
-  const params = useGlobalSearchParams()
   const previousPathname = useRef<string | undefined>(undefined)
 
-  // Manual screen tracking for Expo Router
+  // Manual screen tracking for Expo Router without spreading raw route params that could contain PII.
   // @see https://docs.expo.dev/router/reference/screen-tracking/
-  // React Compiler will auto-optimize this effect
   useEffect(() => {
     if (previousPathname.current !== pathname) {
-      posthog.screen(pathname, {
+      posthog?.screen(pathname, {
         previous_screen: previousPathname.current ?? null,
-        // Include route params for analytics (filter sensitive data if needed)
-        ...params,
       })
       previousPathname.current = pathname
     }
-  }, [pathname, params])
+  }, [pathname])
+
+  const appTree = (
+    <AuthProvider>
+      <Stack
+        screenOptions={{
+          headerStyle: { backgroundColor: colors.headerBackground },
+          headerTintColor: colors.headerText,
+          headerTitleStyle: { fontWeight: 'bold' },
+          animation: 'slide_from_right',
+        }}
+      >
+        <Stack.Screen name="index" options={{ title: 'Burrito App' }} />
+        <Stack.Screen name="burrito" options={{ title: 'Burrito Consideration' }} />
+        <Stack.Screen name="profile" options={{ title: 'Profile' }} />
+      </Stack>
+    </AuthProvider>
+  )
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <StatusBar style="light" backgroundColor={colors.headerBackground} />
-        <PostHogProvider
-          client={posthog}
-          autocapture={{
-            captureScreens: false, // Manual tracking with Expo Router
-            captureTouches: true,
-            propsToCapture: ['testID'],
-            maxElementsCaptured: 20,
-          }}
-        >
-          <AuthProvider>
-            <Stack
-              screenOptions={{
-                headerStyle: { backgroundColor: colors.headerBackground },
-                headerTintColor: colors.headerText,
-                headerTitleStyle: { fontWeight: 'bold' },
-                animation: 'slide_from_right',
-              }}
-            >
-              <Stack.Screen name="index" options={{ title: 'Burrito App' }} />
-              <Stack.Screen name="burrito" options={{ title: 'Burrito Consideration' }} />
-              <Stack.Screen name="profile" options={{ title: 'Profile' }} />
-            </Stack>
-          </AuthProvider>
-        </PostHogProvider>
+        {posthog ? (
+          <PostHogProvider
+            client={posthog}
+            autocapture={{
+              captureScreens: false,
+              captureTouches: true,
+              propsToCapture: ['testID'],
+              maxElementsCaptured: 20,
+            }}
+          >
+            {appTree}
+          </PostHogProvider>
+        ) : (
+          appTree
+        )}
       </SafeAreaProvider>
     </GestureHandlerRootView>
   )
@@ -376,6 +384,7 @@ export default function RootLayout() {
 import { useState, useEffect } from 'react'
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native'
 import { useRouter } from 'expo-router'
+import type PostHog from 'posthog-react-native'
 import { usePostHog } from 'posthog-react-native'
 import { useAuth } from '../src/contexts/AuthContext'
 import { colors, spacing, typography, borderRadius, shadows } from '../src/styles/theme'
@@ -383,7 +392,7 @@ import { colors, spacing, typography, borderRadius, shadows } from '../src/style
 /**
  * Burrito Consideration Screen
  *
- * Demonstrates PostHog event tracking with custom properties.
+ * Demonstrates PostHog event tracking with non-PII custom properties.
  * Each time the user considers a burrito, an event is captured.
  *
  * @see https://posthog.com/docs/libraries/react-native#capturing-events
@@ -391,7 +400,7 @@ import { colors, spacing, typography, borderRadius, shadows } from '../src/style
 export default function BurritoScreen() {
   const { user, incrementBurritoConsiderations } = useAuth()
   const router = useRouter()
-  const posthog = usePostHog()
+  const posthog: PostHog | undefined = usePostHog()
   const [hasConsidered, setHasConsidered] = useState(false)
 
   // Redirect to home if not logged in
@@ -415,12 +424,9 @@ export default function BurritoScreen() {
     // Hide success message after 2 seconds
     setTimeout(() => setHasConsidered(false), 2000)
 
-    // Capture custom event in PostHog with properties
-    // We recommend using a [object] [verb] format for event names
-    // @see https://posthog.com/docs/libraries/react-native#capturing-events
-    posthog.capture('burrito_considered', {
+    // Capture custom event in PostHog with non-PII properties.
+    posthog?.capture('burrito_considered', {
       total_considerations: newCount,
-      username: user.username,
     })
   }
 
@@ -433,8 +439,7 @@ export default function BurritoScreen() {
         </Text>
 
         {/*
-          testID is captured by PostHog autocapture for touch events
-          This helps identify the button in analytics
+          testID is captured by PostHog autocapture for touch events.
           @see https://posthog.com/docs/libraries/react-native#autocapture
         */}
         <TouchableOpacity
@@ -788,6 +793,7 @@ const styles = StyleSheet.create({
 import { useEffect } from 'react'
 import { View, Text, TouchableOpacity, StyleSheet, Alert } from 'react-native'
 import { useRouter } from 'expo-router'
+import type PostHog from 'posthog-react-native'
 import { usePostHog } from 'posthog-react-native'
 import { useAuth } from '../src/contexts/AuthContext'
 import { colors, spacing, typography, borderRadius, shadows } from '../src/styles/theme'
@@ -803,7 +809,7 @@ import { colors, spacing, typography, borderRadius, shadows } from '../src/style
 export default function ProfileScreen() {
   const { user } = useAuth()
   const router = useRouter()
-  const posthog = usePostHog()
+  const posthog: PostHog | undefined = usePostHog()
 
   // Redirect to home if not logged in
   useEffect(() => {
@@ -817,11 +823,7 @@ export default function ProfileScreen() {
   }
 
   /**
-   * Triggers a test error and captures it in PostHog
-   *
-   * This demonstrates manual exception capture via captureException.
-   * In production, you would typically set up automatic exception capture
-   * or use the before_send callback for customization.
+   * Triggers a test error and captures it in PostHog without attaching PII.
    *
    * @see https://posthog.com/docs/libraries/react-native#error-tracking
    */
@@ -831,9 +833,7 @@ export default function ProfileScreen() {
     } catch (err) {
       const error = err as Error
 
-      // @see https://posthog.com/docs/error-tracking
-      posthog.captureException(error, {
-        username: user.username,
+      posthog?.captureException(error, {
         screen: 'Profile',
       })
 
@@ -875,7 +875,7 @@ export default function ProfileScreen() {
         </View>
 
         {/*
-          testID is captured by PostHog autocapture for touch events
+          testID is captured by PostHog autocapture for touch events.
           @see https://posthog.com/docs/libraries/react-native#autocapture
         */}
         <TouchableOpacity
@@ -995,72 +995,50 @@ module.exports = function (api) {
 import PostHog from 'posthog-react-native'
 import Constants from 'expo-constants'
 
-// Configuration loaded from app.config.js extras via expo-constants
-// Environment variables are read at build time in app.config.js
-const projectToken = Constants.expoConfig?.extra?.posthogProjectToken as string | undefined
-const host = (Constants.expoConfig?.extra?.posthogHost as string) || 'https://us.i.posthog.com'
-const isPostHogConfigured = projectToken && projectToken !== 'phc_your_project_token_here'
+// Read the project token optionally from app.config.js extras and never construct PostHog
+// with a dummy placeholder token or disabled flag when POSTHOG_PROJECT_TOKEN is unset.
+const rawProjectToken = Constants.expoConfig?.extra?.posthogProjectToken as string | undefined
+const token = rawProjectToken?.trim() || undefined
+const rawHost = Constants.expoConfig?.extra?.posthogHost as string | undefined
+const host = rawHost?.trim() || 'https://us.i.posthog.com'
 
-if (__DEV__) {
-  console.log('PostHog config:', {
-    projectToken: projectToken ? `SET` : 'NOT SET',
-    host,
-    isConfigured: isPostHogConfigured,
-  })
-}
-
-if (!isPostHogConfigured) {
-  console.warn(
-    'PostHog project token not configured. Analytics will be disabled. ' +
-      'Set POSTHOG_PROJECT_TOKEN in your .env file to enable analytics.'
+if (!token && __DEV__) {
+  console.error(
+    'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured'
   )
 }
 
 /**
- * PostHog client instance for Expo
+ * PostHog client instance for Expo. Returns null when POSTHOG_PROJECT_TOKEN is unset.
  *
- * Configuration loaded from app.config.js extras via expo-constants.
+ * Configuration is loaded from app.config.js extras via expo-constants.
  * Required peer dependencies: expo-file-system, expo-application,
- * expo-device, expo-localization
- *
- * For React Native Web targets, use @react-native-async-storage/async-storage
- * instead of expo-file-system (Web and macOS targets not supported by expo-file-system).
+ * expo-device, expo-localization, react-native-svg.
  *
  * @see https://posthog.com/docs/libraries/react-native
  */
-export const posthog = new PostHog(projectToken || 'placeholder_key', {
-  // PostHog API host
-  host,
+export const posthog: PostHog | null = token
+  ? new PostHog(token, {
+      host,
+      captureAppLifecycleEvents: true,
+      flushAt: 20,
+      flushInterval: 10000,
+      maxBatchSize: 100,
+      maxQueueSize: 1000,
+      preloadFeatureFlags: true,
+      sendFeatureFlagEvent: true,
+      featureFlagsRequestTimeoutMs: 10000,
+      requestTimeout: 10000,
+      fetchRetryCount: 3,
+      fetchRetryDelay: 3000,
+    })
+  : null
 
-  // Enable PostHog only when a project token is configured
-  disabled: !isPostHogConfigured,
+if (posthog && __DEV__) {
+  posthog.debug(true)
+}
 
-  // Capture app lifecycle events:
-  // - Application Installed, Application Updated
-  // - Application Opened, Application Became Active, Application Backgrounded
-  captureAppLifecycleEvents: true,
-
-  // Enable debug mode in development for verbose logging
-  debug: __DEV__,
-
-  // Batching: queue events and flush periodically to optimize battery usage
-  flushAt: 20,              // Number of events to queue before sending
-  flushInterval: 10000,     // Interval in ms between periodic flushes
-  maxBatchSize: 100,        // Maximum events per batch
-  maxQueueSize: 1000,       // Maximum queued events (oldest dropped when full)
-
-  // Feature flags
-  preloadFeatureFlags: true,        // Load flags on initialization
-  sendFeatureFlagEvent: true,       // Track getFeatureFlag calls for experiments
-  featureFlagsRequestTimeoutMs: 10000, // Timeout for flag requests (prevents blocking)
-
-  // Network settings
-  requestTimeout: 10000,    // General request timeout in ms
-  fetchRetryCount: 3,       // Number of retry attempts for failed requests
-  fetchRetryDelay: 3000,    // Delay between retries in ms
-})
-
-export const isPostHogEnabled = isPostHogConfigured
+export const isPostHogEnabled = posthog !== null
 
 ```
 
@@ -1071,8 +1049,9 @@ export const isPostHogEnabled = isPostHogConfigured
 ```tsx
 import React, { createContext, useState, useEffect, use } from 'react'
 import type { ReactNode } from 'react'
+import type PostHog from 'posthog-react-native'
 import { usePostHog } from 'posthog-react-native'
-import { storage } from '../services/storage'
+import { createUserId, storage } from '../services/storage'
 import type { User } from '../services/storage'
 
 interface AuthContextType {
@@ -1090,20 +1069,21 @@ interface AuthProviderProps {
 }
 
 export function AuthProvider({ children }: AuthProviderProps) {
-  const posthog = usePostHog()
+  const posthog: PostHog | undefined = usePostHog()
   const [user, setUser] = useState<User | null>(null)
   const [isLoading, setIsLoading] = useState(true)
 
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        const storedUsername = await storage.getCurrentUser()
+        const storedUsername = (await storage.getCurrentUser())?.trim()
         if (storedUsername) {
           const existingUser = await storage.getUser(storedUsername)
           if (existingUser) {
             setUser(existingUser)
-            posthog.identify(storedUsername, {
-              $set: { username: storedUsername },
+            // Re-identify restored sessions with the persisted user id so events after reload match login.
+            posthog?.identify(existingUser.id, {
+              $set: { username: existingUser.username },
             })
           }
         }
@@ -1116,32 +1096,39 @@ export function AuthProvider({ children }: AuthProviderProps) {
     restoreSession()
   }, [posthog])
 
-  // React Compiler auto-memoizes these callbacks - no useCallback needed!
+  // React Compiler auto-memoizes these callbacks, so manual useCallback is unnecessary.
   const login = async (username: string, password: string): Promise<boolean> => {
-    if (!username.trim() || !password.trim()) {
+    const trimmedUsername = username.trim()
+    const trimmedPassword = password.trim()
+
+    // Reject blank credentials before persisting state or calling identify and capture,
+    // rather than falling back to a shared placeholder identity.
+    if (!trimmedUsername || !trimmedPassword) {
       return false
     }
 
     try {
-      const existingUser = await storage.getUser(username)
+      const existingUser = await storage.getUser(trimmedUsername)
       const isNewUser = !existingUser
 
       const userData: User = existingUser || {
-        username,
+        id: createUserId(),
+        username: trimmedUsername,
         burritoConsiderations: 0,
       }
 
       await storage.saveUser(userData)
-      await storage.setCurrentUser(username)
+      await storage.setCurrentUser(trimmedUsername)
       setUser(userData)
 
-      posthog.identify(username, {
-        $set: { username },
+      posthog?.identify(userData.id, {
+        $set: { username: trimmedUsername },
         $set_once: { first_login_date: new Date().toISOString() },
       })
 
-      posthog.capture('user_logged_in', {
-        username,
+      // Keep PII like username out of capture event properties since person properties already store it.
+      posthog?.capture('user_logged_in', {
+        login_method: 'username',
         is_new_user: isNewUser,
       })
 
@@ -1153,8 +1140,9 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }
 
   const logout = async () => {
-    posthog.capture('user_logged_out')
-    posthog.reset()
+    if (!user) return
+    posthog?.capture('user_logged_out')
+    posthog?.reset()
     await storage.removeCurrentUser()
     setUser(null)
   }
@@ -1186,9 +1174,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 }
 
 /**
- * React 19: Use the `use` API instead of useContext
- * - Can be called conditionally (unlike useContext)
- * - Enables more flexible component composition
+ * React 19: Use the `use` API instead of useContext.
  */
 export function useAuth() {
   const context = use(AuthContext)
@@ -1211,8 +1197,16 @@ const CURRENT_USER_KEY = 'currentUser'
 const USERS_KEY = 'users'
 
 export interface User {
+  id: string
   username: string
   burritoConsiderations: number
+}
+
+// Stands in for your auth system: each username keeps a stable user id, the way a user
+// record's primary key would. Identify with that id, never with the username or email.
+// React Native has no crypto.randomUUID, so the id joins the time and a random part.
+export function createUserId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 }
 
 /**
@@ -1273,7 +1267,16 @@ export const storage = {
   getUser: async (username: string): Promise<User | null> => {
     try {
       const users = await storage.getUsers()
-      return users[username] || null
+      const user = users[username]
+      if (!user) return null
+
+      // Users saved before ids existed get one now, so a restored session never identifies as undefined
+      if (!user.id) {
+        user.id = createUserId()
+        await storage.saveUser(user)
+      }
+
+      return user
     } catch (error) {
       console.error('Error getting user:', error)
       return null

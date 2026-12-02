@@ -29,239 +29,221 @@ Both routes send OTLP spans to the same endpoint, so you can start with one and 
 
 > **Minimum version:** `posthog` 7.58.0 or later.
 
-1.  1
+### Install posthog
 
-    ### Install posthog
+Required
 
-    Required
+```bash
+pip install "posthog>=8,<9"
+```
 
-    ```bash
-    pip install "posthog>=8,<9"
-    ```
+### Enable tracing
 
-2.  2
+Required
 
-    ### Enable tracing
+Tracing is off until you set the `traces` option. There's no OpenTelemetry dependency to add.
 
-    Required
+```python
+from posthog import Posthog
 
-    Tracing is off until you set the `traces` option. There's no OpenTelemetry dependency to add.
+posthog = Posthog(
+    "<ph_project_token>",
+    host="https://us.i.posthog.com",
+    traces={
+        "service_name": "checkout-api",
+        "environment": "production",
+    },
+)
+```
 
-    ```python
-    from posthog import Posthog
-    
-    posthog = Posthog(
-        "<ph_project_token>",
-        host="https://us.i.posthog.com",
-        traces={
-            "service_name": "checkout-api",
-            "environment": "production",
-        },
-    )
-    ```
+| Option | Description |
+| --- | --- |
+| `service_name` | Identifies the service in the Tracing UI. Maps to `service.name` |
+| `service_version` | Release version. Maps to `service.version` |
+| `environment` | Deployment environment, e.g. `production`. Maps to `deployment.environment` |
+| `resource_attributes` | Additional OpenTelemetry resource attributes |
 
-    | Option | Description |
-    | --- | --- |
-    | `service_name` | Identifies the service in the Tracing UI. Maps to `service.name` |
-    | `service_version` | Release version. Maps to `service.version` |
-    | `environment` | Deployment environment, e.g. `production`. Maps to `deployment.environment` |
-    | `resource_attributes` | Additional OpenTelemetry resource attributes |
+Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication). Tracing works with the synchronous `Posthog` client and the module-level API, not `AsyncPosthog`.
 
-    Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication). Tracing works with the synchronous `Posthog` client and the module-level API, not `AsyncPosthog`.
+See the [Python SDK docs](https://posthog.com/docs/libraries/python.md#client) for batching, queue, and span-limit options, and [`before_span_send`](https://posthog.com/docs/libraries/python.md#client) for scrubbing attributes or dropping spans before they're exported.
 
-    See the [Python SDK docs](https://posthog.com/docs/libraries/python.md#client) for batching, queue, and span-limit options, and [`before_span_send`](https://posthog.com/docs/libraries/python.md#client) for scrubbing attributes or dropping spans before they're exported.
+### Create spans with posthog
 
-3.  3
+Required
 
-    ### Create spans with posthog
+`start_span` used in a `with` block makes the span active for the block and ends it when the block exits. Spans started inside the block nest underneath it automatically.
 
-    Required
+```python
+with posthog.start_span("POST /checkout", kind="server") as span:
+    span.set_attribute("plan", user.plan)
 
-    `start_span` used in a `with` block makes the span active for the block and ends it when the block exits. Spans started inside the block nest underneath it automatically.
+    with posthog.start_span("create-order"):
+        order = create_order(cart)
+    with posthog.start_span("charge-card"):
+        stripe.charge(order)
+```
 
-    ```python
-    with posthog.start_span("POST /checkout", kind="server") as span:
-        span.set_attribute("plan", user.plan)
-    
-        with posthog.start_span("create-order"):
-            order = create_order(cart)
-        with posthog.start_span("charge-card"):
-            stripe.charge(order)
-    ```
+If an exception escapes the block, the span records it, its status is set to `error`, and the exception propagates unchanged.
 
-    If an exception escapes the block, the span records it, its status is set to `error`, and the exception propagates unchanged.
+Span names should be low-cardinality operation names – `GET /users/:id`, not `GET /users/123`. Variable values belong in attributes.
 
-    Span names should be low-cardinality operation names – `GET /users/:id`, not `GET /users/123`. Variable values belong in attributes.
+For work that can't wrap a block, call `start_span` without `with` and call `end()` yourself. See the [Python SDK docs](https://posthog.com/docs/libraries/python.md#traces) for the full span API and for continuing a trace across services with W3C `traceparent` headers.
 
-    For work that can't wrap a block, call `start_span` without `with` and call `end()` yourself. See the [Python SDK docs](https://posthog.com/docs/libraries/python.md#traces) for the full span API and for continuing a trace across services with W3C `traceparent` headers.
+### Link spans to people and sessions
 
-4.  4
+Recommended
 
-    ### Link spans to people and sessions
+Spans created inside a PostHog [context](https://posthog.com/docs/libraries/python.md#posthognew_context) that has a distinct ID or session ID carry `posthogDistinctId` and `sessionId` attributes, which is what makes a trace reachable from a person or a Session Replay recording.
 
-    Recommended
+```python
+from posthog import new_context, identify_context, set_context_session
 
-    Spans created inside a PostHog [context](https://posthog.com/docs/libraries/python.md#posthognew_context) that has a distinct ID or session ID carry `posthogDistinctId` and `sessionId` attributes, which is what makes a trace reachable from a person or a Session Replay recording.
+with new_context():
+    identify_context(user.id)
+    set_context_session(session_id)
 
-    ```python
-    from posthog import new_context, identify_context, set_context_session
-    
-    with new_context():
-        identify_context(user.id)
-        set_context_session(session_id)
-    
-        with posthog.start_span("POST /checkout"):
-            process_order()
-    ```
+    with posthog.start_span("POST /checkout"):
+        process_order()
+```
 
-    If you use Django, the [contexts middleware](https://posthog.com/docs/libraries/django.md#django-contexts-middleware) sets this up for every request, and reads the `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers that [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) sends from the browser.
+If you use Django, the [contexts middleware](https://posthog.com/docs/libraries/django.md#django-contexts-middleware) sets this up for every request, and reads the `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers that [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) sends from the browser.
 
-5.  5
+### Flush before the process exits
 
-    ### Flush before the process exits
+Recommended
 
-    Recommended
+Queued spans are exported on an interval, even with `sync_mode` on, so a short-lived process can exit before they're sent. Both `flush()` and `shutdown()` export spans that have already ended.
 
-    Queued spans are exported on an interval, even with `sync_mode` on, so a short-lived process can exit before they're sent. Both `flush()` and `shutdown()` export spans that have already ended.
+```python
+def handler(event, context):
+    with posthog.start_span("handler"):
+        do_work()
+    posthog.flush()
+```
 
-    ```python
-    def handler(event, context):
-        with posthog.start_span("handler"):
-            do_work()
-        posthog.flush()
-    ```
-
-    In a serverless handler, call `flush()` before returning. Call `shutdown()` when the process is genuinely exiting.
+In a serverless handler, call `flush()` before returning. Call `shutdown()` when the process is genuinely exiting.
 
 ## With OpenTelemetry
 
-1.  1
+### Install OpenTelemetry packages
 
-    ### Install OpenTelemetry packages
+Required
 
-    Required
+For the complete SDK reference, see the [OpenTelemetry Python docs](https://opentelemetry.io/docs/languages/python/).
 
-    For the complete SDK reference, see the [OpenTelemetry Python docs](https://opentelemetry.io/docs/languages/python/).
+```bash
+pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+```
 
-    ```bash
-    pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
-    ```
+`opentelemetry-exporter-otlp-proto-http` is the OTLP HTTP/protobuf trace exporter. The `-proto-grpc` variant sends gRPC, so pick `-proto-http` to match this guide.
 
-    `opentelemetry-exporter-otlp-proto-http` is the OTLP HTTP/protobuf trace exporter. The `-proto-grpc` variant sends gRPC, so pick `-proto-http` to match this guide.
+### Get your project token
 
-2.  2
+Required
 
-    ### Get your project token
+You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
+You can find your project token in [Project settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+### Configure the SDK
 
-    You can find your project token in [Project settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
 
-    ### Configure the SDK
+```python
+from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource, SERVICE_NAME
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-    Required
+resource = Resource.create({SERVICE_NAME: "my-service"})
+provider = TracerProvider(resource=resource)
 
-    Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
+exporter = OTLPSpanExporter(
+    endpoint="https://us.i.posthog.com/i/v1/traces",
+    headers={"Authorization": "Bearer <ph_project_token>"},
+)
 
-    ```python
-    from opentelemetry import trace
-    from opentelemetry.sdk.resources import Resource, SERVICE_NAME
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-    
-    resource = Resource.create({SERVICE_NAME: "my-service"})
-    provider = TracerProvider(resource=resource)
-    
-    exporter = OTLPSpanExporter(
-        endpoint="https://us.i.posthog.com/i/v1/traces",
-        headers={"Authorization": "Bearer <ph_project_token>"},
-    )
-    
-    provider.add_span_processor(BatchSpanProcessor(exporter))
-    trace.set_tracer_provider(provider)
-    ```
+provider.add_span_processor(BatchSpanProcessor(exporter))
+trace.set_tracer_provider(provider)
+```
 
-    The `.http.` segment in the import path is what selects the HTTP/protobuf exporter.
+The `.http.` segment in the import path is what selects the HTTP/protobuf exporter.
 
-    Alternatively, configure the exporter with environment variables:
+Alternatively, configure the exporter with environment variables:
 
-    ```bash
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
-    OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
-    OTEL_SERVICE_NAME="my-service"
-    ```
+```bash
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
+OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
+OTEL_SERVICE_NAME="my-service"
+```
 
-    > **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
+> **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
 
-4.  4
+### Create spans
 
-    ### Create spans
+Required
 
-    Required
+Wrap the operations you want to measure in spans, and attach attributes for context.
 
-    Wrap the operations you want to measure in spans, and attach attributes for context.
+```python
+tracer = trace.get_tracer("my-service")
 
-    ```python
-    tracer = trace.get_tracer("my-service")
-    
-    def checkout(order_id, amount):
-        with tracer.start_as_current_span("checkout") as span:
-            span.set_attribute("order.id", order_id)
-            span.set_attribute("order.amount", amount)
-            # ... do work ...
-            return "confirmed"
-    ```
+def checkout(order_id, amount):
+    with tracer.start_as_current_span("checkout") as span:
+        span.set_attribute("order.id", order_id)
+        span.set_attribute("order.amount", amount)
+        # ... do work ...
+        return "confirmed"
+```
 
-    To link spans to people and sessions, add the optional PostHog context processor to your existing provider before requests start:
+To link spans to people and sessions, add the optional PostHog context processor to your existing provider before requests start:
 
-    ```python
-    from posthog.integrations.otel import PostHogContextSpanProcessor
-    
-    provider.add_span_processor(PostHogContextSpanProcessor())
-    ```
+```python
+from posthog.integrations.otel import PostHogContextSpanProcessor
 
-    Keep your existing provider, exporter, and sampler. This integration supports OpenTelemetry SDK 1.20.0 or later. The processor adds missing `posthogDistinctId` and `sessionId` attributes from the active PostHog context when each span starts. Explicit attributes take precedence. If the span has too little attribute capacity, enrichment is skipped to preserve its existing attributes.
+provider.add_span_processor(PostHogContextSpanProcessor())
+```
 
-    The PostHog Django, Flask, and ASGI integrations also enrich an active request span after they read the request context. Put the OpenTelemetry request middleware outside the PostHog middleware. Configure [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) in the browser SDK. The [PostHog framework integrations](https://posthog.com/docs/libraries/python.md#posthogintegrationsdjangoposthogcontextmiddleware) capture these headers by default with Python SDK 7.71.0 or later. Set `capture_tracing_headers=False`, or `POSTHOG_MW_CAPTURE_TRACING_HEADERS = False` in Django, to disable extraction. These headers are untrusted analytics context.
+Keep your existing provider, exporter, and sampler. This integration supports OpenTelemetry SDK 1.20.0 or later. The processor adds missing `posthogDistinctId` and `sessionId` attributes from the active PostHog context when each span starts. Explicit attributes take precedence. If the span has too little attribute capacity, enrichment is skipped to preserve its existing attributes.
 
-    For Celery, initialize the PostHog Celery integration before OpenTelemetry Celery instrumentation. This order also preserves task context for eager or nested execution.
+The PostHog Django, Flask, and ASGI integrations also enrich an active request span after they read the request context. Put the OpenTelemetry request middleware outside the PostHog middleware. Configure [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) in the browser SDK. The [PostHog framework integrations](https://posthog.com/docs/libraries/python.md#posthogintegrationsdjangoposthogcontextmiddleware) capture these headers by default with Python SDK 7.71.0 or later. Set `capture_tracing_headers=False`, or `POSTHOG_MW_CAPTURE_TRACING_HEADERS = False` in Django, to disable extraction. These headers are untrusted analytics context.
 
-    For a custom integration, call `enrich_current_span()` from `posthog.integrations.otel` after you set the request IDs. The processor handles child spans started later in that context.
+For Celery, initialize the PostHog Celery integration before OpenTelemetry Celery instrumentation. This order also preserves task context for eager or nested execution.
 
-    Missing IDs stay absent. Spans that already started keep their attributes after the context ends. New spans in detached tasks do not receive the ended context's IDs. Set explicit IDs in a new `new_context()` scope for background work. The bridge does not transfer context to another process or thread. Error-response spans created outside the PostHog middleware scope, including outer FastAPI error handling, can omit request IDs.
+For a custom integration, call `enrich_current_span()` from `posthog.integrations.otel` after you set the request IDs. The processor handles child spans started later in that context.
 
-1.  ## Test your setup
+Missing IDs stay absent. Spans that already started keep their attributes after the context ends. New spans in detached tasks do not receive the ended context's IDs. Set explicit IDs in a new `new_context()` scope for background work. The bridge does not transfer context to another process or thread. Error-response spans created outside the PostHog middleware scope, including outer FastAPI error handling, can omit request IDs.
 
-    Checkpoint
+## Test your setup
 
-    *Confirm spans are reaching PostHog*
+Checkpoint
 
-    Whichever route you took:
+*Confirm spans are reaching PostHog*
 
-    1.  Run your application and trigger the instrumented code
-    2.  Open the PostHog Tracing interface
-    3.  Confirm your spans and traces appear
+Whichever route you took:
 
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+1.  Run your application and trigger the instrumented code
+2.  Open the PostHog Tracing interface
+3.  Confirm your spans and traces appear
 
-3.  ## Next steps
+[View your traces in PostHog](https://app.posthog.com/tracing)
 
-    Checkpoint
+## Next steps
 
-    *What you can do with your traces*
+Checkpoint
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
-    | **Explore traces** | Read a trace as a waterfall to see where time goes |
-    | **Filter spans** | Narrow down by service, status, duration, and attributes |
-    | **Propagate context** | Pass trace context across services so spans join the same trace |
+*What you can do with your traces*
 
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+| Action | Description |
+| --- | --- |
+| **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
+| **Explore traces** | Read a trace as a waterfall to see where time goes |
+| **Filter spans** | Narrow down by service, status, duration, and attributes |
+| **Propagate context** | Pass trace context across services so spans join the same trace |
+
+[View your traces in PostHog](https://app.posthog.com/tracing)

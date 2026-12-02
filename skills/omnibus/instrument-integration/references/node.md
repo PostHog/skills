@@ -31,7 +31,7 @@ Canonical URL: https://posthog.com/docs/libraries/node
 - [Register](#register)
 - [Reload feature flags](#reload-feature-flags)
 - [Set person properties](#set-person-properties)
-- [Shutdown](#shutdown)
+- [Shutdown](#shutdown-1)
 - [Unregister](#unregister)
 - [Flag definition loader](#flag-definition-loader)
 - [Remote config](#remote-config)
@@ -74,19 +74,82 @@ Flush queued events before the process exits.
 await client.shutdown()
 ```
 
+### Share context across calls
+
+Wrap a request or job in `withContext()` so telemetry inside shares user and session state across function calls and `await`. This is useful inside API route controller code, tagging each request's downstream calls with the same session, user, and other metadata.
+
+```typescript
+await client.withContext(
+  { distinctId: 'user_123', sessionId: '0190f6d2-7c1e-7b3a-9f5e-1c2d3e4f5a6b', properties: { plan: 'pro' } },
+  async () => {
+    // Other downstream calls
+    client.capture({ event: 'order_placed' })
+  }
+)
+```
+
+#### Populate context in frameworks
+
+Some frameworks can help you populate request context automatically from incoming headers:
+
+-   **Express.** Call `setupExpressRequestContext(client, app)` before your routes, and `setupExpressErrorHandler(client, app)` after them.
+-   **NestJS.** Register `PostHogInterceptor` from `posthog-node/nestjs` globally.
+-   **Hono and Fetch.** Wrap handlers with `posthogHonoMiddleware(client)` or `instrumentRequest(client, request, handler)`.
+
+Calls inside `withContext()` inherit these fields by telemetry type:
+
+| Telemetry | Inherited from context |
+| --- | --- |
+| Events and exceptions | `distinctId`, `sessionId` (`$session_id`, except `groupIdentify`), `properties`, `options` |
+| Logs and spans | `distinctId`, `sessionId` |
+| Feature flags (`evaluateFlags`, `getAllFlags`, `getAllFlagsAndPayloads`, `getFeatureFlagResult`) | `distinctId` when omitted |
+
+Tracing headers are untrusted client data, never authentication. Pass an authenticated `distinctId` explicitly for authorization or sensitive decisions.
+
+### Flush in short-lived runtimes
+
+Serverless Node runtimes (AWS Lambda, Vercel Functions) can freeze as soon as a handler returns. Reuse a module-scope client across calls and await `client.flush()` before returning, or pass `waitUntil` in `PostHogOptions`.
+
+`flush()` has no overall timeout and never rejects, so race it against your remaining handler time. Save `shutdown()` for process exit, since it tears down flag polling, exception autocapture, and email sending.
+
+On Cloudflare Workers and edge runtimes (`posthog-node/edge`), create a client per request with `flushAt: 1`, `flushInterval: 0`, and `waitUntil: ctx.waitUntil.bind(ctx)`. The edge entrypoint has no `AsyncLocalStorage`, so `withContext()` doesn't propagate IDs and `withSpan()` doesn't nest across `await`. Pass `distinctId` and `{ parent: span }` explicitly instead.
+
+### Handle background errors
+
+Background batching, flag polling, and remote config calls never throw into your request path. Listen on the `'error'` event to catch `CaptureError`, `RemoteConfigPayloadError`, and network failures:
+
+```typescript
+client.on('error', (err) => {
+  console.error('PostHog error:', err)
+})
+```
+
 ## Setup
 
 ### `new PostHog(...)`
 
 > **new PostHog**(`apiKey`, `options?`): `PostHog`
 
-Initialize a new PostHog client instance.
+Create a `PostHog` server client (`import { PostHog } from 'posthog-node'`).
+
+Keep one client for your server's lifetime and call `await client.shutdown()` on exit. For serverless handlers, reuse a module-scope client and call `await client.flush()`, or pass `waitUntil` in `PostHogOptions`.
+
+Passing an empty `apiKey` or a `phx_...` personal API key logs one error and disables the client (`isDisabled === true`). Passing a `phc_...` project token as `secretKey` throws an `Error`.
+
+#### Know what to await
+
+| Call | Methods | Reach for it when |
+| --- | --- | --- |
+| Don't `await` | `capture`, `captureAi`, `identify`, `alias`, `groupIdentify`, `setPersonProperties`, `unsetPersonProperties`, `captureException`, `captureLog`, `logger.*` | Queueing telemetry in memory on the request path without waiting on HTTP |
+| `await` | `captureImmediate`, `captureAiImmediate`, `identifyImmediate`, `aliasImmediate`, `groupIdentifyImmediate`, `captureExceptionImmediate` | Waiting for an upload attempt to finish before a short-lived handler exits |
+| `await` | `evaluateFlags`, `getFeatureFlagResult`, `getAllFlags`, `getAllFlagsAndPayloads`, `getRemoteConfigPayload`, `flush`, `shutdown`, `reloadFeatureFlags`, `waitForLocalEvaluationReady` | Reading flags, remote config, or draining queues |
+| `await` (`{ data, error }`) | `emails.send`, `emails.get`, `emails.setPreferences` | Sending transactional email or updating preferences (never rejects) |
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `apiKey` | `string` | Your PostHog project API key |
+| `apiKey` | `string` | Your PostHog project API key (`phc_...`) |
 | `options?` | `PostHogOptions` | Configuration options for the client |
 
 #### Returns
@@ -97,21 +160,19 @@ Initialize a new PostHog client instance.
 
 ```typescript
 // Basic initialization
-const client = new PostHogBackendClient(
-  'your-api-key',
-  { host: 'https://app.posthog.com' }
-)
+import { PostHog } from 'posthog-node'
+
+const client = new PostHog('<ph_project_api_key>', {
+  host: 'https://us.i.posthog.com',
+})
 ```
 
 ```typescript
-// With a secret key (Personal API Key or Project Secret API Key) for local evaluation
-const client = new PostHogBackendClient(
-  'your-api-key',
-  {
-    host: 'https://app.posthog.com',
-    secretKey: 'your-secret-key'
-  }
-)
+// With a secret key (Project Secret API Key or Personal API Key) for local evaluation and emails
+const client = new PostHog('<ph_project_api_key>', {
+  host: 'https://us.i.posthog.com',
+  secretKey: 'phs_...',
+})
 ```
 
 ## Capture
@@ -120,13 +181,19 @@ const client = new PostHogBackendClient(
 
 > **capture**(`props`): `void`
 
-Capture an event manually.
+Queue an event in memory to send asynchronously without blocking the caller.
+
+Events with a `distinctId` (explicit or from `withContext()`) create or update person profiles by default unless `options.process_person_profile` is `false` on the call, in `withContext()`, or via `registerOptions()`. Pass `$set` and `$set_once` inside `properties` to set person properties, pass `groups` (such as `{ company: 'acme' }`) to link groups, or send `event: '$pageview'` with `$current_url` for backend-only pageviews.
+
+Omitting `distinctId` outside an identified context generates a UUIDv7 and sends a personless event (`options: { process_person_profile: false }`). Pass `options: { process_person_profile: false }` to send a personless event for a known `distinctId`.
+
+Pass `flags` from `evaluateFlags()` to attach evaluated flags without extra requests. Use `captureException()` instead of `capture({ event: '$exception' })`, and don't mix `capture()` with `captureImmediate()` when event order matters.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `props` | `EventMessage` | The event properties |
+| `props` | `EventMessage` | The event payload |
 
 #### Returns
 
@@ -134,14 +201,28 @@ Capture an event manually.
 
 void
 
-#### Example
+#### Examples
 
 ```typescript
-// Basic capture
+// Basic capture with person properties and groups
 client.capture({
   distinctId: 'user_123',
-  event: 'button_clicked',
-  properties: { button_color: 'red' }
+  event: 'movie_played',
+  properties: {
+    movie_id: '123',
+    $set: { name: 'Max Hedgehog' },
+    $set_once: { initial_url: '/blog' },
+  },
+  groups: { company: 'acme' },
+})
+```
+
+```typescript
+// Personless event for a known user
+client.capture({
+  distinctId: 'user_123',
+  event: 'background_job',
+  options: { process_person_profile: false },
 })
 ```
 
@@ -149,19 +230,21 @@ client.capture({
 
 > **captureImmediate**(`props`): `Promise`<`void`\>
 
-Capture an event immediately (synchronously).
+Send an event immediately and wait for the HTTP send attempt to settle.
+
+Use in short-lived runtimes where the process can freeze before a background flush. Follows the same `distinctId`, person-profile, `properties`, `groups`, and `flags` rules as `capture()`, and shouldn't be mixed with queued `capture()` calls when order matters.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `props` | `EventMessage` | The event properties |
+| `props` | `EventMessage` | The event payload |
 
 #### Returns
 
 `Promise`<`void`\>
 
-Promise that resolves when the event is captured
+Promise that resolves when the send attempt completes
 
 #### Examples
 
@@ -170,30 +253,26 @@ Promise that resolves when the event is captured
 await client.captureImmediate({
   distinctId: 'user_123',
   event: 'button_clicked',
-  properties: { button_color: 'red' }
+  properties: { button_color: 'red' },
 })
 ```
 
 ```typescript
-// With feature flags
+// With an evaluated flags snapshot
+const flags = await client.evaluateFlags('user_123')
 await client.captureImmediate({
   distinctId: 'user_123',
   event: 'user_action',
-  sendFeatureFlags: true
+  flags,
 })
 ```
 
 ```typescript
-// With custom feature flags options
+// Personless immediate capture
 await client.captureImmediate({
   distinctId: 'user_123',
-  event: 'user_action',
-  sendFeatureFlags: {
-    onlyEvaluateLocally: true,
-    personProperties: { plan: 'premium' },
-    groupProperties: { org: { tier: 'enterprise' } },
-    flagKeys: ['flag1', 'flag2']
-  }
+  event: 'webhook_received',
+  options: { process_person_profile: false },
 })
 ```
 
@@ -240,13 +319,17 @@ A 2xx with drops is still a partial failure and is reported here — a successfu
 
 > **identify**(`data`): `void`
 
-Identify a user and set their properties.
+Queue an `$identify` event setting person properties for `distinctId`.
+
+Use the same `distinctId` your frontend passes to `posthog.identify()` so server events, session replays, error tracking, and traces link to one person. Server `identify()` holds no ambient anonymous ID and only merges one when `$anon_distinct_id` is passed in `properties`.
+
+Prefer `$set` or `$set_once` on `capture()` (or `setPersonProperties()`) when you only need to update properties without linking an anonymous ID.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `IdentifyMessage` | The identify data containing distinctId and properties |
+| `data` | `IdentifyMessage` | The identify payload containing `distinctId` and `properties` |
 
 #### Returns
 
@@ -261,20 +344,20 @@ client.identify({
   properties: {
     name: 'John Doe',
     email: 'john@example.com',
-    plan: 'premium'
-  }
+    plan: 'premium',
+  },
 })
 ```
 
 ```typescript
-// Using $set and $set_once
+// Using $set, $set_once, and $anon_distinct_id
 client.identify({
   distinctId: 'user_123',
   properties: {
     $set: { name: 'John Doe', email: 'john@example.com' },
     $set_once: { first_login: new Date().toISOString() },
-    $anon_distinct_id: 'anonymous_user_456'
-  }
+    $anon_distinct_id: 'anonymous_user_456',
+  },
 })
 ```
 
@@ -282,19 +365,21 @@ client.identify({
 
 > **identifyImmediate**(`data`): `Promise`<`void`\>
 
-Identify a user and set their properties immediately (synchronously).
+Send an `$identify` event immediately and wait for the HTTP send attempt to settle.
+
+Use in short-lived runtimes where the process can freeze before a background flush. Follows the same `distinctId` matching and `$anon_distinct_id` rules as `identify()`.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `IdentifyMessage` | The identify data containing distinctId and properties |
+| `data` | `IdentifyMessage` | The identify payload containing `distinctId` and `properties` |
 
 #### Returns
 
 `Promise`<`void`\>
 
-Promise that resolves when the identify is processed
+Promise that resolves when the identify call settles
 
 #### Example
 
@@ -304,8 +389,8 @@ await client.identifyImmediate({
   distinctId: 'user_123',
   properties: {
     name: 'John Doe',
-    email: 'john@example.com'
-  }
+    email: 'john@example.com',
+  },
 })
 ```
 
@@ -492,7 +577,9 @@ await posthog.withSpan('POST /checkout', { parent: req.get('traceparent') }, asy
 
 > **enrichCurrentSpan**(`client`): `void`
 
-Notify installed span processors after request IDs become available. This entry point does not load OpenTelemetry; without a processor it does nothing.
+Notify installed `PostHogContextSpanProcessor` instances after request IDs become available.
+
+This helper doesn't load OpenTelemetry, so it's a no-op unless you register `PostHogContextSpanProcessor` from `posthog-node/otel`.
 
 #### Parameters
 
@@ -569,19 +656,97 @@ Subject to change in a minor release.
 app.use('*', posthogHonoMiddleware(posthog))
 ```
 
+### `PostHogContextSpanProcessor`
+
+OpenTelemetry `SpanProcessor` that stamps `posthogDistinctId` and `sessionId` from the active PostHog context onto recording spans and the nearest enclosing `SERVER` span.
+
+Requires `@opentelemetry/api` (`^1.2.0`) as an optional peer dependency. Skips spans when the client is disabled or opted out.
+
+#### Example
+
+```typescript
+import { BasicTracerProvider } from '@opentelemetry/sdk-trace-base'
+import { PostHog } from 'posthog-node'
+import { PostHogContextSpanProcessor } from 'posthog-node/otel'
+
+const posthog = new PostHog('<ph_project_api_key>', { host: 'https://us.i.posthog.com' })
+const provider = new BasicTracerProvider({ spanProcessors: [new PostHogContextSpanProcessor(posthog)] })
+```
+
+#### Constructors
+
+##### Constructor
+
+> **new PostHogContextSpanProcessor**(`posthog`): `PostHogContextSpanProcessor`
+
+Create a span processor bound to one PostHog client instance.
+
+###### Parameters
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `posthog` | `PostHogBackendClient` | Client whose active request context populates span attributes |
+
+###### Returns
+
+`PostHogContextSpanProcessor`
+
+#### Methods
+
+##### forceFlush()
+
+> **forceFlush**(): `Promise`<`void`\>
+
+###### Returns
+
+`Promise`<`void`\>
+
+##### onEnd()
+
+> **onEnd**(): `void`
+
+###### Returns
+
+`void`
+
+##### onStart()
+
+> **onStart**(`span`, `parentContext?`): `void`
+
+###### Parameters
+
+| Parameter | Type |
+| --- | --- |
+| `span` | `Span` |
+| `parentContext?` | `Context` |
+
+###### Returns
+
+`void`
+
+##### shutdown()
+
+> **shutdown**(): `Promise`<`void`\>
+
+###### Returns
+
+`Promise`<`void`\>
+
 ## Alias
 
 ### `PostHog.alias`
 
 > **alias**(`data`): `void`
 
-Create an alias to link two distinct IDs together.
+Queue a `$create_alias` event linking `alias` (the previous or secondary ID) to `distinctId` (the primary user ID).
+
+`distinctId` falls back to `withContext()` when blank, while `alias` never reads from context or `register()`. Never alias to shared placeholder values such as `'anonymous'` or `'null'`. Frontend `posthog.identify()` already links anonymous users, so backend `alias()` is mainly for backend-only flows.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | The alias data containing distinctId and alias |
+| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | Primary `distinctId`, previous `alias`, and optional flags or options |
 | `data.alias` | `string` | \- |
 | `data.disableGeoip?` | `boolean` | \- |
 | `data.distinctId` | `string` | \- |
@@ -594,10 +759,10 @@ Create an alias to link two distinct IDs together.
 #### Example
 
 ```typescript
-// Link an anonymous user to an identified user
+// Link an anonymous user ID to a primary user ID
 client.alias({
-  distinctId: 'anonymous_123',
-  alias: 'user_456'
+  distinctId: 'user_456',
+  alias: 'anonymous_123',
 })
 ```
 
@@ -605,13 +770,15 @@ client.alias({
 
 > **aliasImmediate**(`data`): `Promise`<`void`\>
 
-Create an alias to link two distinct IDs together immediately (synchronously).
+Send a `$create_alias` event immediately to link `alias` to `distinctId`.
+
+Follows the same ID precedence and placeholder warnings as `alias()`. Use in short-lived runtimes where the process can freeze before a background flush.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | The alias data containing distinctId and alias |
+| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | Primary `distinctId`, previous `alias`, and optional flags or options |
 | `data.alias` | `string` | \- |
 | `data.disableGeoip?` | `boolean` | \- |
 | `data.distinctId` | `string` | \- |
@@ -621,15 +788,15 @@ Create an alias to link two distinct IDs together immediately (synchronously).
 
 `Promise`<`void`\>
 
-Promise that resolves when the alias is processed
+Promise that resolves when the alias call settles
 
 #### Example
 
 ```typescript
-// Link an anonymous user to an identified user immediately
+// Link an anonymous user ID to a primary user ID immediately
 await client.aliasImmediate({
-  distinctId: 'anonymous_123',
-  alias: 'user_456'
+  distinctId: 'user_456',
+  alias: 'anonymous_123',
 })
 ```
 
@@ -883,15 +1050,17 @@ This integration is deprecated and will be removed in a future major version. Us
 
 > **setupExpressErrorHandler**(`_posthog`, `app`): `void`
 
-Captures errors that Express passes to its error middleware. Call it after your routes.
+Register Express error-handling middleware after your routes to capture unhandled exceptions.
+
+Attaches request context, `$response_status_code`, and `$session_id`, skips errors already captured by process autocapture, and forwards each error to `next(error)`.
 
 #### Parameters
 
-| Parameter | Type |
-| --- | --- |
-| `_posthog` | `PostHogBackendClient` |
-| `app` | { `use`: (`middleware`) => `unknown`; } |
-| `app.use` | (`middleware`) => `unknown` |
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `_posthog` | `PostHogBackendClient` | PostHog client instance |
+| `app` | { `use`: (`middleware`) => `unknown`; } | Express app with `.use()` |
+| `app.use` | (`middleware`) => `unknown` | \- |
 
 #### Returns
 
@@ -903,9 +1072,21 @@ Captures errors that Express passes to its error middleware. Call it after your 
 
 > **get** **isDebug**(): `boolean`
 
+Checks whether debug logging is enabled on this client.
+
+##### Example
+
+```typescript
+if (client.isDebug) {
+  console.log('PostHog debug logging is active')
+}
+```
+
 ##### Returns
 
 `boolean`
+
+`true` when debug logging is active
 
 ### `PostHog.debug`
 
@@ -941,9 +1122,12 @@ client.debug(false)
 
 > **get** **emails**(): `Emails`
 
-The `posthog.emails` API: sends transactional email from PostHog email templates, reads the status of each email it sent, and sets a recipient's topic preferences.
+Send transactional email from PostHog templates or inline code, read send status, and update topic preferences.
 
-Needs `secretKey`, a project secret API key. `send` needs the `transactional_email:write` scope (the "Send transactional email" preset), and `get` needs `transactional_email:read` or `transactional_email:write`. `setPreferences` needs the `messaging_preference:write` scope, which cannot send email. Keys made with `hog_flow:write` still work for all three. Requests go to `appHost`, or to the PostHog Cloud app host of `host`. `send`, `get` and `setPreferences` resolve to `{ data, error }` and do not reject. `data.id` is the queued email's message ID, which `get` takes. A disabled client sends nothing and returns the error `client_disabled`. After `shutdown()`, the client sends nothing and returns the error `client_closed`.
+-   **Credentials and scopes.** Needs `secretKey` (`phs_...`). `send` needs `transactional_email:write`, `get` needs `transactional_email:read` or `transactional_email:write`, `setPreferences` needs `messaging_preference:write`, and `hog_flow:write` keys cover all three. Set `enableLocalEvaluation: false` when the key is only for email.
+-   **Routing and retries.** Requests go to `appHost`, or the PostHog Cloud app host for `host`. Configure `emailRequestTimeoutMs` and `emailRequestMaxRetries` per client.
+-   **Result handling.** `send`, `get`, and `setPreferences` resolve to `{ data, error }` and never reject. `data.id` is the queued email's ID for `get`.
+-   **Lifecycle.** A disabled client returns `client_disabled`, and a shut-down client returns `client_closed`.
 
 ##### Example
 
@@ -1045,45 +1229,6 @@ try {
   clearTimeout(timer)
 }
 ```
-
-### `PostHog.flushWithPendingPromises`
-
-> **flushWithPendingPromises**(): `Promise`<`void`\>
-
-Flushes the queue of pending events.
-
-This function will return a promise that will resolve when the flush is complete, or reject if there was an error (for example if the server or network is down).
-
-If there is already a flush in progress, this function will wait for that flush to complete.
-
-It's recommended to do error handling in the callback of the promise.
-
-#### Returns
-
-`Promise`<`void`\>
-
-#### Example
-
-```javascript
-// flush with error handling
-posthog.flush().then(() => {
-  console.log('Flush complete')
-}).catch((err) => {
-  console.error('Flush failed', err)
-})
-```
-
-#### Throws
-
-PostHogFetchHttpError
-
-#### Throws
-
-PostHogFetchNetworkError
-
-#### Throws
-
-Error
 
 ## Get feature flag
 
@@ -1641,13 +1786,15 @@ Order-dependent: if nothing has been accessed yet, the returned snapshot is empt
 
 > **groupIdentify**(`data`): `void`
 
-Create or update a group and its properties.
+Queue a `$groupidentify` event to create or update a group and its properties (requires Group Analytics).
+
+Projects support up to 5 group types. Set `name` in `properties` for the group's display name in PostHog, otherwise PostHog shows `groupKey`. When `distinctId` is omitted outside `withContext()`, it falls back to `$<groupType>_<groupKey>`. Group identify events don't inherit context `sessionId`. Pass `groups` on `capture()` and `evaluateFlags()` to link events and flags to the group.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `GroupIdentifyMessage` | The group identify data |
+| `data` | `GroupIdentifyMessage` | Group identify payload |
 
 #### Returns
 
@@ -1656,28 +1803,28 @@ Create or update a group and its properties.
 #### Examples
 
 ```typescript
-// Create a company group
+// Create or update a company group
 client.groupIdentify({
   groupType: 'company',
   groupKey: 'acme-corp',
   properties: {
     name: 'Acme Corporation',
     industry: 'Technology',
-    employee_count: 500
+    employee_count: 500,
   },
-  distinctId: 'user_123'
+  distinctId: 'user_123',
 })
 ```
 
 ```typescript
-// Update organization properties
+// Update organization properties using fallback distinctId ($organization_org-456)
 client.groupIdentify({
   groupType: 'organization',
   groupKey: 'org-456',
   properties: {
     plan: 'enterprise',
-    region: 'US-West'
-  }
+    region: 'US-West',
+  },
 })
 ```
 
@@ -1685,19 +1832,21 @@ client.groupIdentify({
 
 > **groupIdentifyImmediate**(`data`): `Promise`<`void`\>
 
-Create or update a group and its properties immediately (synchronously).
+Send a `$groupidentify` event immediately and wait for the HTTP send attempt to settle.
+
+Follows the same `name` property, `distinctId` fallback (`$<groupType>_<groupKey>`), and `groups` linking rules as `groupIdentify()`. Use in short-lived runtimes where the process can freeze before a background flush.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `GroupIdentifyMessage` | The group identify data |
+| `data` | `GroupIdentifyMessage` | Group identify payload |
 
 #### Returns
 
 `Promise`<`void`\>
 
-Promise that resolves when the group identify is processed
+Promise that resolves when the group identify call settles
 
 #### Example
 
@@ -1709,8 +1858,8 @@ await client.groupIdentifyImmediate({
   properties: {
     name: 'Acme Corporation',
     industry: 'Technology',
-    employee_count: 500
-  }
+    employee_count: 500,
+  },
 })
 ```
 
@@ -1774,17 +1923,41 @@ Use evaluateFlags and call `flags.isEnabled(key)` on the returned snapshot. This
 
 > **get** **isDisabled**(): `boolean`
 
+Checks whether the client is disabled from capturing events.
+
+##### Example
+
+```typescript
+if (!client.isDisabled) {
+  client.capture({ distinctId: 'user_123', event: 'page_viewed' })
+}
+```
+
 ##### Returns
 
 `boolean`
+
+`true` when capture and network requests are disabled
 
 ### `PostHog.optedOut`
 
 > **get** **optedOut**(): `boolean`
 
+Checks whether the client is currently opted out.
+
+##### Example
+
+```typescript
+if (client.optedOut) {
+  console.log('Capture is paused for this client')
+}
+```
+
 ##### Returns
 
 `boolean`
+
+`true` when the client is opted out
 
 ## Opt in
 
@@ -1832,17 +2005,41 @@ await client.enable()
 
 > **optIn**(): `Promise`<`void`\>
 
+Opts the client in so it resumes capturing events.
+
+Equivalent to `enable()`.
+
 #### Returns
 
 `Promise`<`void`\>
+
+Promise that resolves when the client opts back in
+
+#### Example
+
+```typescript
+await client.optIn()
+```
 
 ### `PostHog.optOut`
 
 > **optOut**(): `Promise`<`void`\>
 
+Opts the client out so it stops capturing events.
+
+Equivalent to `disable()`.
+
 #### Returns
 
 `Promise`<`void`\>
+
+Promise that resolves when the client opts out
+
+#### Example
+
+```typescript
+await client.optOut()
+```
 
 ## Register
 
@@ -1897,9 +2094,10 @@ console.log('Feature flags reloaded')
 ```
 
 ```typescript
-// Reload before checking a specific flag
+// Reload before evaluating flags
 await client.reloadFeatureFlags()
-const flag = await client.getFeatureFlag('flag-key', 'user_123')
+const flags = await client.evaluateFlags('user_123')
+const value = flags.getFlag('flag-key')
 ```
 
 ## Set person properties
@@ -1908,13 +2106,15 @@ const flag = await client.getFeatureFlag('flag-key', 'user_123')
 
 > **setPersonProperties**(`data`): `void`
 
-Set properties on a person profile.
+Queue a `$set` event to set or set-once properties on a person profile.
+
+Falls back to `withContext()` when `distinctId` is blank, and no-ops when both `properties` and `propertiesOnce` are empty.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `SetPersonPropertiesMessage` | The data containing distinctId and properties to set |
+| `data` | `SetPersonPropertiesMessage` | Distinct ID and person properties to set |
 
 #### Returns
 
@@ -1926,7 +2126,7 @@ Set properties on a person profile.
 client.setPersonProperties({
   distinctId: 'user_123',
   properties: { plan: 'premium' },
-  propertiesOnce: { first_seen: '2026-06-15' }
+  propertiesOnce: { first_seen: '2026-06-15' },
 })
 ```
 
@@ -1934,13 +2134,15 @@ client.setPersonProperties({
 
 > **unsetPersonProperties**(`data`): `void`
 
-Remove properties from a person profile.
+Queue a `$set` event carrying `$unset` to remove properties from a person profile.
+
+Falls back to `withContext()` when `distinctId` is blank, and no-ops when `properties` is empty.
 
 #### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `UnsetPersonPropertiesMessage` | The data containing distinctId and property names to unset |
+| `data` | `UnsetPersonPropertiesMessage` | Distinct ID and property names to unset |
 
 #### Returns
 
@@ -1951,7 +2153,7 @@ Remove properties from a person profile.
 ```typescript
 client.unsetPersonProperties({
   distinctId: 'user_123',
-  properties: ['plan', 'email']
+  properties: ['plan', 'email'],
 })
 ```
 
@@ -1961,30 +2163,35 @@ client.unsetPersonProperties({
 
 > **shutdown**(`shutdownTimeoutMs?`): `Promise`<`void`\>
 
-Shuts down the PostHog instance and ensures all events are sent.
+Shuts down the client, drains pending queues, and flushes queued telemetry before exit.
 
-Call shutdown() once before the process exits to ensure that all events have been sent and all promises have resolved. Do not use this function if you intend to keep using this PostHog instance after calling it. Use flush() for per-request cleanup instead.
+Call `shutdown()` once on process exit. Use `flush()` when you'll keep reusing the client.
+
+-   **What it stops and drains.** Halts flag polling, calls `flagDefinitionCacheProvider.shutdown()`, and drains analytics events, AI events, logs, metrics, and ended spans.
+-   **Shared timeout budget.** Analytics queues and OTel signal flushing share `shutdownTimeoutMs`. Open spans that haven't ended are discarded.
+-   **Delivery vs. ingestion.** Resolving confirms the client tried to drain within `shutdownTimeoutMs`, not that PostHog ingested every event.
 
 #### Parameters
 
-| Parameter | Type | Description |
-| --- | --- | --- |
-| `shutdownTimeoutMs?` | `number` | Maximum time to wait for shutdown in milliseconds |
+| Parameter | Type | Default value | Description |
+| --- | --- | --- | --- |
+| `shutdownTimeoutMs?` | `number` | `30000` | Maximum wait in milliseconds, defaulting to `30000` |
 
 #### Returns
 
 `Promise`<`void`\>
 
-A promise that resolves when shutdown is complete
+Promise that resolves when shutdown finishes or hits `shutdownTimeoutMs`
 
-#### Example
+#### Examples
 
-```javascript
-// shutdown before process exit
-process.on('SIGINT', async () => {
-  await posthog.shutdown()
-  process.exit(0)
-})
+```typescript
+await client.shutdown()
+```
+
+```typescript
+// Shutdown with a 5-second timeout
+await client.shutdown(5000)
 ```
 
 ## Unregister
@@ -2017,24 +2224,24 @@ Check if local evaluation of feature flags is ready.
 
 `boolean`
 
-true if flag definitions have loaded successfully and include at least one flag, false otherwise
+`true` if flag definitions have loaded and include at least one flag, `false` otherwise
 
 #### Example
 
 ```typescript
-// Check if ready
+// Check if ready before evaluating
 if (client.isLocalEvaluationReady()) {
-  // Local evaluation is ready, can evaluate flags locally
-  const flag = await client.getFeatureFlag('flag-key', 'user_123')
+  const flags = await client.evaluateFlags('user_123', { onlyEvaluateLocally: true })
+  const value = flags.getFlag('flag-key')
 } else {
-  // Local evaluation not ready, will use remote evaluation
-  const flag = await client.getFeatureFlag('flag-key', 'user_123')
+  const flags = await client.evaluateFlags('user_123')
+  const value = flags.getFlag('flag-key')
 }
 ```
 
 #### Remarks
 
-Readiness requires at least one loaded flag definition. A successful load that returns no flags (for example, after every flag is deleted) does not count as ready, and readiness returns to `false` if a later load returns no flags. To react to every successful load, including empty ones, listen for the `localEvaluationFlagsLoaded` event, which reports the number of loaded flags.
+Readiness requires at least one loaded flag definition. A successful load that returns no flags (for example, after every flag is deleted) doesn't count as ready, and readiness returns to `false` if a later load returns no flags. To react to every successful load, including empty ones, listen for the `localEvaluationFlagsLoaded` event, which reports the number of loaded flags.
 
 ### `PostHog.waitForLocalEvaluationReady`
 
@@ -2046,7 +2253,7 @@ Wait for local evaluation of feature flags to be ready.
 
 | Parameter | Type | Default value | Description |
 | --- | --- | --- | --- |
-| `timeoutMs?` | `number` | `THIRTY_SECONDS` | Timeout in milliseconds (default: 30000) |
+| `timeoutMs?` | `number` | `30000` | Timeout in milliseconds |
 
 #### Returns
 
@@ -2111,7 +2318,7 @@ if (payload) {
 
 #### Throws
 
-Error if personal API key is not provided
+Error if neither `secretKey` nor `personalApiKey` is configured. Set `enableLocalEvaluation: false` when `secretKey` is only for remote config or email.
 
 ### `RemoteConfigPayloadError`
 
@@ -2176,13 +2383,13 @@ The `posthog.metrics` API: a statsd-style pre-aggregating metrics client (count,
 
 > **getContext**(): `ContextData` | `undefined`
 
-Get the current context data.
+Read the active `withContext()` data, or `undefined` outside a context (and always `undefined` on `posthog-node/edge`).
 
 #### Returns
 
 `ContextData` | `undefined`
 
-The current context data, or undefined if no context is set
+The current context data, or `undefined` if no context is active
 
 #### Example
 
@@ -2360,7 +2567,13 @@ Remove an option added with `registerOptions()`.
 
 > **withContext**<`T`\>(`data`, `fn`, `options?`): `T`
 
-Run a function with specific context that will be applied to all events captured within that context. It propagates the context to all subsequent calls down the call stack. Context properties like tags and sessionId will be automatically attached to all events. By default, nested contexts inherit from parent contexts. Use `{ fresh: true }` to start with a clean context.
+Run a function with request-scoped context using `AsyncLocalStorage` so state propagates down function calls and `await`.
+
+By default, nested contexts inherit parent state while overriding keys locally without mutating the parent. Pass `{ fresh: true }` at request or job boundaries to clear inherited state, and pass `{ signal }` to end a context when an `AbortSignal` aborts.
+
+Events and exceptions inherit `distinctId`, `sessionId` (`$session_id`, except `groupIdentify()`), `properties`, and `options`. `evaluateFlags()`, `getAllFlags()`, `getAllFlagsAndPayloads()`, and `getFeatureFlagResult()` read `distinctId` when omitted. Logs and spans inherit `distinctId` and `sessionId`. Pass a UUIDv7 `sessionId` (such as `x-posthog-session-id` from `posthog-js`) to link backend telemetry to Session Replay.
+
+On `posthog-node/edge`, `withContext()` runs `fn` directly without `AsyncLocalStorage`, so nested calls won't see context data.
 
 #### Type Parameters
 
@@ -2372,9 +2585,9 @@ Run a function with specific context that will be applied to all events captured
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `data` | `Partial`<`ContextData`\> | Context data to apply (sessionId, distinctId, properties, options) |
+| `data` | `Partial`<`ContextData`\> | Context data to apply (`sessionId`, `distinctId`, `properties`, `options`) |
 | `fn` | () => `T` | Function to run with the context |
-| `options?` | `ContextOptions` | Context options (fresh: true to start with clean context instead of inheriting) |
+| `options?` | `ContextOptions` | Context options (`fresh: true` to clear inherited state, `signal` to expire on abort) |
 
 #### Returns
 
@@ -2384,9 +2597,9 @@ The return value of the function
 
 #### Remarks
 
-Context `properties` and `options` fill only what an event left unset: the event's own values win, and context values beat `register()` and `registerOptions()` values and the values the SDK adds. `beforeSend` sees the result and can change it.
+Context `properties` and `options` fill only what an event left unset: the event's own values win, and context values beat `register()`, `registerOptions()`, and SDK defaults. `beforeSend` sees the result and can change it.
 
-On `$identify`, `$create_alias`, `$merge_dangerously`, `$groupidentify`, `$set` and `$set_once` events, a context `process_person_profile` option applies only when the distinct id is generated, and a `$process_person_profile` property never applies (see `registerOptions()`).
+On `$identify`, `$create_alias`, `$merge_dangerously`, `$groupidentify`, `$set`, and `$set_once` events, a context `process_person_profile` option applies only when the distinct ID is generated, and a `$process_person_profile` property never applies (see `registerOptions()`).
 
 #### Example
 
@@ -2580,19 +2793,100 @@ JSON string suitable for the PostHog cookie value
 
 > **setupExpressRequestContext**(`_posthog`, `app`): `void`
 
-Adds request context to events captured during an Express request. Call it before your routes. Events then include `$current_url`, `$request_method`, `$request_path`, `$user_agent`, and `$ip`. `$ip` is the first `x-forwarded-for` value when the request has that header, otherwise the socket's remote address.
+Register Express middleware that binds per-request PostHog context before your routes run.
+
+Reads `x-posthog-session-id` and `x-posthog-distinct-id` headers (or the `posthog-js` cookie when `readPostHogCookie` is enabled) and attaches `$current_url`, `$request_method`, `$request_path`, `$user_agent`, and `$ip` (first `x-forwarded-for` entry or `req.socket.remoteAddress`) to events in that request.
+
+Tracing headers are untrusted client data, never authentication, so pass an authenticated `distinctId` explicitly for authorization or sensitive decisions. Client IP geolocation from `$ip` also requires `disableGeoip: false`.
 
 #### Parameters
 
-| Parameter | Type |
-| --- | --- |
-| `_posthog` | `PostHogBackendClient` |
-| `app` | { `use`: (`middleware`) => `unknown`; } |
-| `app.use` | (`middleware`) => `unknown` |
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `_posthog` | `PostHogBackendClient` | PostHog client instance |
+| `app` | { `use`: (`middleware`) => `unknown`; } | Express app or router with `.use()` |
+| `app.use` | (`middleware`) => `unknown` | \- |
 
 #### Returns
 
 `void`
+
+#### Example
+
+```typescript
+import express from 'express'
+import { PostHog, setupExpressErrorHandler, setupExpressRequestContext } from 'posthog-node'
+
+const app = express()
+const client = new PostHog('<ph_project_api_key>', { host: 'https://us.i.posthog.com' })
+
+setupExpressRequestContext(client, app)
+app.get('/', (_req, res) => {
+  client.capture({ event: 'page_loaded' })
+  res.send('ok')
+})
+setupExpressErrorHandler(client, app)
+```
+
+### `PostHogInterceptor`
+
+NestJS interceptor from `posthog-node/nestjs` that isolates per-request PostHog context with `AsyncLocalStorage` and optionally captures controller exceptions.
+
+Resolves `distinctId` in order: `getDistinctId(request)`, then `x-posthog-distinct-id` (or cookie when `readPostHogCookie` is enabled), then any outer `withContext()`. Attaches `$current_url`, `$request_method`, `$request_path`, `$user_agent`, and `$ip`.
+
+Tracing headers are untrusted client data, never authentication. Set `captureExceptions: true` (or `{ minStatusToCapture }`, default `500`) to capture errors with `$response_status_code`.
+
+#### Example
+
+```typescript
+import { PostHog } from 'posthog-node'
+import { PostHogInterceptor } from 'posthog-node/nestjs'
+
+const posthog = new PostHog('<ph_project_api_key>', { host: 'https://us.i.posthog.com' })
+app.useGlobalInterceptors(new PostHogInterceptor(posthog, { captureExceptions: true }))
+```
+
+#### Implements
+
+-   `NestInterceptor`
+
+#### Constructors
+
+##### Constructor
+
+> **new PostHogInterceptor**(`posthog`, `options?`): `PostHogInterceptor`
+
+Create a NestJS interceptor bound to a PostHog client.
+
+###### Parameters
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `posthog` | `PostHogBackendClient` | PostHog client instance |
+| `options?` | `PostHogInterceptorOptions` | Exception capture and user ID resolution options |
+
+###### Returns
+
+`PostHogInterceptor`
+
+#### Methods
+
+##### intercept()
+
+> **intercept**(`context`, `next`): `Observable`<`any`\>
+
+Wrap an incoming NestJS request in an isolated PostHog context.
+
+###### Parameters
+
+| Parameter | Type |
+| --- | --- |
+| `context` | `ExecutionContext` |
+| `next` | `CallHandler` |
+
+###### Returns
+
+`Observable`<`any`\>
 
 ## Types
 
@@ -2637,11 +2931,11 @@ Sync with plugin-server/src/types.ts
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `disableGeoip?` | `boolean` | \- |
-| `groupProperties?` | `Record`<`string`, `Properties`\> | \- |
-| `groups?` | `Record`<`string`, `string`\> | \- |
+| `disableGeoip?` | `boolean` | Overrides the client's `disableGeoip` setting for this evaluation call. |
+| `groupProperties?` | `Record`<`string`, `Properties`\> | Group properties keyed by group type for evaluating group-targeted flags. |
+| `groups?` | `Record`<`string`, `string`\> | Group types and keys to evaluate group-targeted flags against (for example `{ company: 'acme' }`). |
 | `onlyEvaluateLocally?` | `boolean` | Skip remote fallback and omit flags that local definitions cannot resolve. |
-| `personProperties?` | `Properties` | \- |
+| `personProperties?` | `Properties` | Person properties used instead of stored server properties. Include `$geoip_*` keys (such as `$geoip_country_code` and `$geoip_subdivision_1_code`) to evaluate GeoIP flags using the client's location. |
 
 ### `BasicSurveyQuestion`
 
@@ -2666,22 +2960,6 @@ Sync with plugin-server/src/types.ts
 #### Returns
 
 `EventMessage` | `null`
-
-### `BeforeSendFn`
-
-> **BeforeSendFn** = (`event`) => `CaptureEvent` | `null`
-
-Function type for the `before_send` hook. Receives an event and can return a modified event or null to drop the event.
-
-#### Parameters
-
-| Parameter | Type |
-| --- | --- |
-| `event` | `CaptureEvent` |
-
-#### Returns
-
-`CaptureEvent` | `null`
 
 ### `BeforeSendLogFn`
 
@@ -2755,6 +3033,22 @@ Subject to change in a minor release.
 
 `SpanRecord` | `null`
 
+### `CallHandler`
+
+| Type Parameter | Default type |
+| --- | --- |
+| `T` | `any` |
+
+#### Methods
+
+##### handle()
+
+> **handle**(): `Observable`<`T`\>
+
+###### Returns
+
+`Observable`<`T`\>
+
 ### `CaptureDroppedEvent`
 
 A single event the server explicitly rejected (`drop`).
@@ -2779,23 +3073,6 @@ A single event the server explicitly rejected (`drop`).
 | `endpoint` | `CaptureEndpoint` | The capture lane the batch was sent to. |
 | `requestId` | `string` | \- |
 | `retryExhausted` | `string`\[\] | UUIDs of events still pending `retry` after the attempt budget was exhausted, or lost to a batch-level failure. |
-
-### `CaptureEvent`
-
-> **CaptureEvent** = `object`
-
-Represents an event before it's sent to PostHog. This is the interface exposed to the `before_send` hook, matching the web SDK's `CaptureResult`.
-
-#### Properties
-
-| Property | Type | Description |
-| --- | --- | --- |
-| `$set?` | `PostHogEventProperties` | Properties to set on the person (overrides existing values) |
-| `$set_once?` | `PostHogEventProperties` | Properties to set on the person only once (does not override existing values) |
-| `event` | `string` | The name of the event |
-| `properties?` | `PostHogEventProperties` | Properties associated with the event (optional to allow compatibility with Node SDK's EventMessage) |
-| `timestamp?` | `Date` | Timestamp for the event |
-| `uuid?` | `string` | UUID for the event (optional to allow compatibility with Node SDK's EventMessage). Must be a valid UUID. |
 
 ### `CaptureExceptionOptions`
 
@@ -2872,10 +3149,10 @@ Email content from your code, named by a key: `html`, `text` or both, or a `reac
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `distinctId?` | `string` | \- |
+| `distinctId?` | `string` | Distinct ID applied to events, flag evaluations, logs, and spans inside the context when not passed directly. |
 | `options?` | `V1EventOptions` | Options that fill the options an event left unset (missing or `null`). The event's own options win; these beat options from `registerOptions()`. A `process_person_profile` here does not reach `$identify`, `$create_alias`, `$merge_dangerously`, `$groupidentify`, `$set` or `$set_once` events unless their distinct id is generated. |
 | `properties?` | `Record`<`string`, `any`\> | Properties that fill the keys an event left unset. The event's own values win. |
-| `sessionId?` | `string` | \- |
+| `sessionId?` | `string` | Session ID (UUIDv7) attached as `$session_id` on events and `sessionId` on logs and spans inside the context. |
 
 ### `ContextOptions`
 
@@ -2972,6 +3249,42 @@ A React element, such as `<WelcomeEmail firstName="Ada" />`. Typed by its shape,
 | --- | --- |
 | `props` | `unknown` |
 | `type` | `unknown` |
+
+### `EmailReactRenderer`
+
+Renders `react` sends: the `@react-email/render` module, or an object with its `render` and `toPlainText`.
+
+#### Methods
+
+##### render()
+
+> **render**(`element`): `Promise`<`string`\>
+
+Renders a React element to HTML. Typed as `any` because `@react-email/render` takes `React.ReactNode`, which posthog-node doesn't depend on.
+
+###### Parameters
+
+| Parameter | Type |
+| --- | --- |
+| `element` | `any` |
+
+###### Returns
+
+`Promise`<`string`\>
+
+##### toPlainText()
+
+> **toPlainText**(`html`): `string`
+
+###### Parameters
+
+| Parameter | Type |
+| --- | --- |
+| `html` | `string` |
+
+###### Returns
+
+`string`
 
 ### `Emails`
 
@@ -3095,17 +3408,20 @@ A warning PostHog returned with a queued email.
 
 ### `EventMessage`
 
-> **EventMessage** = `Omit`<`IdentifyMessage`, `"distinctId"`\> & `object`
+> **EventMessage** = `object`
 
-#### Type Declaration
+#### Properties
 
-| Name | Type | Description |
+| Property | Type | Description |
 | --- | --- | --- |
 | `_originatedFromCaptureException?` | `boolean` | Internal flag set by captureException() to indicate this $exception event originated from the proper exception capture path. Used to warn users who call capture() with '$exception' directly. |
-| `distinctId?` | `string` | The event's distinct id. When it is missing, empty or only whitespace, the context distinct id is used; without one, the event gets a generated id and `options.process_person_profile: false`. |
-| `event` | `string` | \- |
-| `flags?` | `FeatureFlagEvaluations` | Attach feature flag values evaluated via `posthog.evaluateFlags()` to this event. Prefer this over `sendFeatureFlags` — it guarantees the event carries the exact values the code branched on and avoids a hidden `/flags` request on every capture. |
-| `groups?` | `Record`<`string`, `string` \| `number`\> | \- |
+| `disableGeoip?` | `boolean` | Overrides the client's `disableGeoip` setting for this event. |
+| `distinctId?` | `string` | The event's distinct ID. When missing, empty, or whitespace, uses `withContext()`, else generates a UUIDv7 and sets `options.process_person_profile: false`. |
+| `event` | `string` | Event name (such as `'order_placed'` or `'$pageview'`). Must be 200 UTF-8 bytes or fewer. |
+| `flags?` | `FeatureFlagEvaluations` | Attach feature flag values evaluated via `posthog.evaluateFlags()` to this event. Prefer this over `sendFeatureFlags` so the event carries the exact values your code branched on without a hidden `/flags` request. |
+| `groups?` | `Record`<`string`, `string` \| `number`\> | Group types and keys to associate with this event (for example `{ company: 'acme' }`, up to 5 per project). |
+| `options?` | `EventOptions` | Processing options sent with this event to capture v1. |
+| `properties?` | `Record`<`string` \| `number`, `any`\> | Event properties (also accepts `$set`, `$set_once`, and `$current_url`). |
 | `sendFeatureFlags?` | `boolean` \| `SendFeatureFlagsOptions` | **Deprecated** Use the `flags` option with a `FeatureFlagEvaluations` object obtained from `posthog.evaluateFlags()` instead. `sendFeatureFlags` fires a separate `/flags` request on capture and may return different values than the ones the code branched on. |
 | `timestamp?` | `Date` | If provided, overrides the auto-generated timestamp. UTC is preferred; non-UTC input is converted to UTC. |
 | `uuid?` | `string` | If provided overrides the auto-generated event UUID. Must be a valid UUID. |
@@ -3115,6 +3431,12 @@ A warning PostHog returned with a queued email.
 > **EventOptions** = `V1EventOptions`
 
 Processing options sent with an event to capture v1.
+
+### `ExceptionCaptureOptions`
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `minStatusToCapture?` | `number` | Minimum HTTP status code to capture. Exceptions with a lower status (e.g. 4xx) are skipped. **Default** `500` |
 
 ### `ExceptionRateLimiterConfig`
 
@@ -3128,6 +3450,16 @@ Burst protection is scoped **per exception type** — the limiter is keyed by ex
 | --- | --- | --- |
 | `exceptionRateLimiterBucketSize?` | `number` | ADVANCED: alters the bucket size for the error tracking rate limiter's token bucket. Normally only altered alongside PostHog support guidance. Accepts values between 0 and 100. **Default** `10` |
 | `exceptionRateLimiterRefillRate?` | `number` | ADVANCED: alters the refill rate for the error tracking rate limiter's token bucket. Normally only altered alongside PostHog support guidance. Accepts values between 0 and 100. **Default** `1` |
+
+### `ExecutionContext`
+
+##### switchToHttp()
+
+> **switchToHttp**(): `HttpArgumentsHost`
+
+###### Returns
+
+`HttpArgumentsHost`
 
 ### `ExpressErrorMiddleware`
 
@@ -3407,9 +3739,9 @@ Promise that resolves when cleanup is complete, or void for sync cleanup
 
 #### Type Declaration
 
-| Name | Type |
-| --- | --- |
-| `sendFeatureFlagEvents?` | `boolean` |
+| Name | Type | Description |
+| --- | --- | --- |
+| `sendFeatureFlagEvents?` | `boolean` | Whether this call sends `$feature_flag_called`, overriding the client's `sendFeatureFlagEvent` option. |
 
 ### `FlagProperty`
 
@@ -3444,12 +3776,12 @@ What `posthog.emails.get()` resolves to. Exactly one of `data` and `error` is se
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `disableGeoip?` | `boolean` | \- |
-| `distinctId?` | `string` | The event's distinct id. When it is missing, empty or only whitespace, the context distinct id is used, then `$<groupType>_<groupKey>`. |
-| `groupKey` | `string` | \- |
-| `groupType` | `string` | \- |
+| `disableGeoip?` | `boolean` | Overrides the client's `disableGeoip` setting for this event. |
+| `distinctId?` | `string` | The event's distinct ID. When missing, empty, or whitespace, uses `withContext()`, then `$<groupType>_<groupKey>`. |
+| `groupKey` | `string` | Unique identifier for the group within `groupType`. |
+| `groupType` | `string` | Group type name (such as `'company'`). Projects support up to 5 group types. |
 | `options?` | `EventOptions` | Processing options sent with this event to capture v1. |
-| `properties?` | `Record`<`string` \| `number`, `any`\> | \- |
+| `properties?` | `Record`<`string` \| `number`, `any`\> | Group properties (`$group_set`). Set `name` for the display name in PostHog. |
 
 ### `HistogramOptions`
 
@@ -3481,6 +3813,36 @@ The slice of a Hono `Context` the middleware uses, so `hono` is not a dependency
 | `req.routePath` | `string` | \- |
 | `res` | `Response` | \- |
 
+### `HttpArgumentsHost`
+
+##### getRequest()
+
+> **getRequest**<`T`\>(): `T`
+
+###### Type Parameters
+
+| Type Parameter | Default type |
+| --- | --- |
+| `T` | `any` |
+
+###### Returns
+
+`T`
+
+##### getResponse()
+
+> **getResponse**<`T`\>(): `T`
+
+###### Type Parameters
+
+| Type Parameter | Default type |
+| --- | --- |
+| `T` | `any` |
+
+###### Returns
+
+`T`
+
 ### `IdentifyMessage`
 
 > **IdentifyMessage** = `object`
@@ -3489,10 +3851,10 @@ The slice of a Hono `Context` the middleware uses, so `hono` is not a dependency
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `disableGeoip?` | `boolean` | \- |
-| `distinctId` | `string` | \- |
+| `disableGeoip?` | `boolean` | Overrides the client's `disableGeoip` setting for this event. |
+| `distinctId` | `string` | User distinct ID matching your frontend `posthog.identify()` call. |
 | `options?` | `EventOptions` | Processing options sent with this event to capture v1. |
-| `properties?` | `Record`<`string` \| `number`, `any`\> | \- |
+| `properties?` | `Record`<`string` \| `number`, `any`\> | Person properties to set directly, or via `$set`, `$set_once`, and `$anon_distinct_id`. |
 
 ### `InstrumentRequestOptions`
 
@@ -3514,73 +3876,71 @@ The slice of a Hono `Context` the middleware uses, so `hono` is not a dependency
 
 > **alias**(`data`): `void`
 
+Queue a `$create_alias` event linking `alias` (the previous or secondary ID) to `distinctId` (the primary user ID).
+
 ###### Parameters
 
-| Parameter | Type |
-| --- | --- |
-| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } |
-| `data.alias` | `string` |
-| `data.disableGeoip?` | `boolean` |
-| `data.distinctId` | `string` |
-| `data.options?` | `V1EventOptions` |
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | Primary `distinctId`, previous `alias`, and optional `disableGeoip` or `options` |
+| `data.alias` | `string` | \- |
+| `data.disableGeoip?` | `boolean` | \- |
+| `data.distinctId` | `string` | \- |
+| `data.options?` | `V1EventOptions` | \- |
 
 ###### Returns
 
 `void`
-
-###### Description
-
-To marry up whatever a user does before they sign up or log in with what they do after you need to make an alias call. This will allow you to answer questions like "Which marketing channels leads to users churning after a month?" or "What do users do on our website before signing up?" In a purely back-end implementation, this means whenever an anonymous user does something, you'll want to send a session ID with the capture call. Then, when that users signs up, you want to do an alias call with the session ID and the newly created user ID. The same concept applies for when a user logs in. If you're using PostHog in the front-end and back-end, doing the identify call in the frontend will be enough.:
 
 ##### aliasImmediate()
 
 > **aliasImmediate**(`data`): `Promise`<`void`\>
 
+Send a `$create_alias` event immediately to link `alias` to `distinctId`.
+
 ###### Parameters
 
-| Parameter | Type |
-| --- | --- |
-| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } |
-| `data.alias` | `string` |
-| `data.disableGeoip?` | `boolean` |
-| `data.distinctId` | `string` |
-| `data.options?` | `V1EventOptions` |
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `data` | { `alias`: `string`; `disableGeoip?`: `boolean`; `distinctId`: `string`; `options?`: `V1EventOptions`; } | Primary `distinctId`, previous `alias`, and optional `disableGeoip` or `options` |
+| `data.alias` | `string` | \- |
+| `data.disableGeoip?` | `boolean` | \- |
+| `data.distinctId` | `string` | \- |
+| `data.options?` | `V1EventOptions` | \- |
 
 ###### Returns
 
 `Promise`<`void`\>
 
-###### Description
-
-To marry up whatever a user does before they sign up or log in with what they do after you need to make an alias call. Useful for edge environments where the usual queue-based sending is not preferable. Do not mix immediate and non-immediate calls.
-
 ##### capture()
 
-> **capture**(`distinctId`): `void`
+> **capture**(`props`): `void`
+
+Queue a custom event in memory to send asynchronously.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `EventMessage` | which uniquely identifies your user |
+| `props` | `EventMessage` | Event payload including `event`, optional `distinctId`, `properties`, `groups`, `flags`, and `options` |
 
 ###### Returns
 
 `void`
 
-###### Description
-
-Capture allows you to capture anything a user does within your system, which you can later use in PostHog to find patterns in usage, work out which features to improve or where people are giving up. A capture call requires:
-
 ##### captureAi()
 
-> **captureAi**(`distinctId`): `string` | `undefined`
+> **captureAi**(`props`): `string` | `undefined`
+
+Capture an AI event on the dedicated AI capture endpoint (`/i/v1/ai/events`).
+
+Beta: the signature is stable, while operational limits (per-event size cap, batching, endpoint) may change without notice. Delivery is async with no redaction or truncation.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `EventMessage` | which uniquely identifies your user |
+| `props` | `EventMessage` | AI event payload including `event`, optional `distinctId`, `properties`, `groups`, `flags`, and `options` |
 
 ###### Returns
 
@@ -3588,29 +3948,23 @@ Capture allows you to capture anything a user does within your system, which you
 
 The event UUID, or `undefined` when the client is disabled
 
-###### Description
-
-Capture an AI event on the dedicated AI capture endpoint. Beta: the signature is stable; operational limits (per-event size cap, batching, endpoint) may change without notice. Delivery is async, and no redaction or truncation is applied to the payload.
-
 ##### captureAiImmediate()
 
-> **captureAiImmediate**(`distinctId`): `Promise`<`string` | `undefined`\>
+> **captureAiImmediate**(`props`): `Promise`<`string` | `undefined`\>
+
+Capture an AI event on the dedicated AI capture endpoint (`/i/v1/ai/events`) and wait for the send attempt to settle.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `EventMessage` | which uniquely identifies your user |
+| `props` | `EventMessage` | AI event payload including `event`, optional `distinctId`, `properties`, `groups`, `flags`, and `options` |
 
 ###### Returns
 
 `Promise`<`string` | `undefined`\>
 
 The event UUID, or `undefined` when the client is disabled
-
-###### Description
-
-Capture an AI event on the dedicated AI capture endpoint, resolving after the send completes. Use in short-lived processes (serverless) where the runtime may freeze before a background flush runs.
 
 ##### captureException()
 
@@ -3652,21 +4006,21 @@ Capture an exception as a $exception event immediately.
 
 ##### captureImmediate()
 
-> **captureImmediate**(`distinctId`): `Promise`<`void`\>
+> **captureImmediate**(`props`): `Promise`<`void`\>
+
+Capture an event and wait for the HTTP send attempt to settle. Use in short-lived runtimes where the process can freeze before a background flush.
+
+Don't mix queued `capture()` and `captureImmediate()` when event order matters.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `EventMessage` | which uniquely identifies your user |
+| `props` | `EventMessage` | Event payload including `event`, optional `distinctId`, `properties`, `groups`, `flags`, and `options` |
 
 ###### Returns
 
 `Promise`<`void`\>
-
-###### Description
-
-Capture an event immediately. Useful for edge environments where the usual queue-based sending is not preferable. Do not mix immediate and non-immediate calls.
 
 ##### evaluateFlags()
 
@@ -3959,75 +4313,67 @@ if (result) {
 
 ##### groupIdentify()
 
-> **groupIdentify**(`groupType`): `void`
+> **groupIdentify**(`data`): `void`
+
+Queue a `$groupidentify` event to create or update group properties (up to 5 group types per project). Set `name` in `properties` for the UI display name.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `groupType` | `GroupIdentifyMessage` | Type of group (ex: 'company'). Limited to 5 per project |
+| `data` | `GroupIdentifyMessage` | Group identify payload with `groupType`, `groupKey`, optional `properties`, `distinctId`, and `options` |
 
 ###### Returns
 
 `void`
-
-###### Description
-
-Sets a groups properties, which allows asking questions like "Who are the most active companies" using my product in PostHog.
 
 ##### groupIdentifyImmediate()
 
-> **groupIdentifyImmediate**(`groupType`): `Promise`<`void`\>
+> **groupIdentifyImmediate**(`data`): `Promise`<`void`\>
+
+Send a `$groupidentify` event immediately and wait for the HTTP send attempt to settle.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `groupType` | `GroupIdentifyMessage` | Type of group (ex: 'company'). Limited to 5 per project |
+| `data` | `GroupIdentifyMessage` | Group identify payload with `groupType`, `groupKey`, optional `properties`, `distinctId`, and `options` |
 
 ###### Returns
 
 `Promise`<`void`\>
 
-###### Description
-
-Sets a group's properties immediately. Useful for edge environments where the usual queue-based sending is not preferable. Do not mix immediate and non-immediate calls.
-
 ##### identify()
 
-> **identify**(`distinctId`): `void`
+> **identify**(`data`): `void`
+
+Queue an `$identify` event setting person properties for `distinctId`. Match the `distinctId` passed to frontend `posthog.identify()` so client and server activity join to one person.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `IdentifyMessage` | which uniquely identifies your user |
+| `data` | `IdentifyMessage` | Identify payload with `distinctId` and optional `properties` (`$set`, `$set_once`, `$anon_distinct_id`) |
 
 ###### Returns
 
 `void`
 
-###### Description
-
-Identify lets you add metadata on your users so you can more easily identify who they are in PostHog, and even do things like segment users by these properties. An identify call requires:
-
 ##### identifyImmediate()
 
-> **identifyImmediate**(`distinctId`): `Promise`<`void`\>
+> **identifyImmediate**(`data`): `Promise`<`void`\>
+
+Send an `$identify` event immediately and wait for the HTTP send attempt to settle.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `IdentifyMessage` | which uniquely identifies your user |
+| `data` | `IdentifyMessage` | Identify payload with `distinctId` and optional `properties` (`$set`, `$set_once`, `$anon_distinct_id`) |
 
 ###### Returns
 
 `Promise`<`void`\>
-
-###### Description
-
-Identify lets you add metadata on your users so you can more easily identify who they are in PostHog. Useful for edge environments where the usual queue-based sending is not preferable. Do not mix immediate and non-immediate calls.
 
 ##### isFeatureEnabled()
 
@@ -4125,21 +4471,19 @@ Force an immediate reload of the polled feature flags. Please note that they are
 
 ##### setPersonProperties()
 
-> **setPersonProperties**(`distinctId`): `void`
+> **setPersonProperties**(`data`): `void`
+
+Queue a `$set` event to set or set-once properties on a person profile.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `SetPersonPropertiesMessage` | which uniquely identifies your user |
+| `data` | `SetPersonPropertiesMessage` | Distinct ID and properties (`properties` for `$set`, `propertiesOnce` for `$set_once`) |
 
 ###### Returns
 
 `void`
-
-###### Description
-
-Set properties on a person profile.
 
 ##### shutdown()
 
@@ -4182,21 +4526,19 @@ Starts a span without making it active, for work that can't wrap a callback. Pre
 
 ##### unsetPersonProperties()
 
-> **unsetPersonProperties**(`distinctId`): `void`
+> **unsetPersonProperties**(`data`): `void`
+
+Queue a `$set` event carrying `$unset` to remove properties from a person profile.
 
 ###### Parameters
 
 | Parameter | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `UnsetPersonPropertiesMessage` | which uniquely identifies your user |
+| `data` | `UnsetPersonPropertiesMessage` | Distinct ID and property key or array of keys to remove |
 
 ###### Returns
 
 `void`
-
-###### Description
-
-Remove properties from a person profile.
 
 ##### waitForLocalEvaluationReady()
 
@@ -4774,6 +5116,13 @@ Supports multiple formats:
 
 > **PostHogForRequests** = `Pick`<`PostHogBackendClient`, `"withContext"` | `"withSpan"` | `"getContext"` | `"metrics"` | `"apiKey"` | `"options"` | `"_flushMetricsWithinInvocation"`\>
 
+### `PostHogInterceptorOptions`
+
+| Property | Type | Description |
+| --- | --- | --- |
+| `captureExceptions?` | `boolean` \| `ExceptionCaptureOptions` | Enable exception capture. Pass `true` for defaults or an object to configure. **Default** `false` |
+| `getDistinctId?` | (`request`) => `string` \| `undefined` | Returns the distinct ID for a request, such as the signed-in user's ID from your auth layer. It takes precedence over the `X-POSTHOG-DISTINCT-ID` tracing header and over a distinct ID already set in the PostHog context. Return `undefined` to fall back to those. |
+
 ### `PostHogLogsConfig`
 
 Configuration for the logs feature on `new PostHog(key, { logs: ... })`. All fields are optional; per-SDK defaults apply (mobile vs browser tune differently for cellular cost vs tab-suspension behavior).
@@ -4818,17 +5167,17 @@ Configuration for the logs feature on `new PostHog(key, { logs: ... })`. All fie
 | `disable_capture_url_hashes?` | `boolean` | **Deprecated** Use `disableCaptureUrlHashes` instead. This property will be removed in the next major version. |
 | `disableCaptureUrlHashes?` | `boolean` | Whether to strip URL fragments (`#...`) from automatically captured request URLs. **Default** `false` |
 | `disableCompression?` | `boolean` | Whether to disable GZIP compression. Analytics capture requests use `captureCompression` when it is set, and `captureAi` requests use `captureAiCompression`. **Default** `false` |
-| `disableGeoip?` | `boolean` | Whether to disable GeoIP lookups for events and feature flag requests. When on, every event gets `$geoip_disable: true` unless the event, its context or `register()` sets `$geoip_disable`. A per-call `disableGeoip` argument sets it for that event, under the event's own `$geoip_disable` property. **Default** `true` |
+| `disableGeoip?` | `boolean` | Whether to disable GeoIP lookups for events and feature flag requests. When `true`, every event gets `$geoip_disable: true` unless the event, its context, or `register()` sets `$geoip_disable`. Pass `disableGeoip: false` (here or per call) and set `$ip` in event `properties` to geolocate from a client IP. Setting `$ip` alone still skips GeoIP while `disableGeoip` is `true`. **Default** `true` |
 | `emailRequestMaxRetries?` | `number` | Number of retries for an `emails.send` after a network error, a rate limit, or an unavailable service. Every retry sends the same idempotency key. Set to 0 when a job runner already retries the send. **Default** `2` |
 | `emailRequestTimeoutMs?` | `number` | Timeout in milliseconds for each `emails.send` request. Each attachment upload is one request, so raise it when large files upload slowly. **Default** `15000` |
-| `enableExceptionAutocapture?` | `boolean` | \- |
+| `enableExceptionAutocapture?` | `boolean` | Attach process `uncaughtException` and `unhandledRejection` listeners to capture unhandled errors automatically. **Default** `false` |
 | `enableFullAiCapture?` | `boolean` | Capture full AI content: PostHog AI wrapper events route through the dedicated AI capture endpoint, skip string truncation, and pass media (base64 / data URIs) through unredacted. Privacy mode always wins. Defaults to false. |
-| `enableLocalEvaluation?` | `boolean` | \- |
+| `enableLocalEvaluation?` | `boolean` | Whether to poll feature flag definitions for local evaluation when `secretKey`, `personalApiKey`, or `flagDefinitionCacheProvider` is set. Set to `false` when `secretKey` is only for `getRemoteConfigPayload()` or `emails`. **Default** `true` |
 | `evaluationContexts?` | readonly `string`\[\] | Evaluation contexts for feature flags. When set, only feature flags that have at least one matching evaluation tag will be evaluated for this SDK instance. Feature flags with no evaluation tags will always be evaluated. Examples: \['production', 'backend', 'api'\] **Default** `undefined` |
 | `evaluationEnvironments?` | readonly `string`\[\] | Evaluation environments for feature flags. **Deprecated** Use evaluationContexts instead. This property will be removed in a future version. |
 | `featureFlagsLogWarnings?` | `boolean` | Controls whether `FeatureFlagEvaluations` filter helpers (`onlyAccessed()` and `only()`) log warnings when their input is unexpected — for example, calling `onlyAccessed()` before accessing any flags, or passing unknown keys to `only()`. **Default** `true` |
 | `featureFlagsPollingInterval?` | `number` \| `null` | The interval in milliseconds between polls for refreshing feature flag definitions. Defaults to 30 seconds. The minimum is 100 ms, and a lower value is raised to it. Set to null to disable automatic polling. Definitions are still loaded on initialization; call reloadFeatureFlags() to refresh them manually. Until refreshed, local evaluation uses the last loaded definitions. |
-| `fetch()?` | (`url`, `options`) => `Promise`<`PostHogFetchResponse`\> | \- |
+| `fetch()?` | (`url`, `options`) => `Promise`<`PostHogFetchResponse`\> | Custom HTTP transport replacing global `fetch`. Capture requests pass `redirect: 'manual'` and follow up to 5 same-origin `307` or `308` redirects, and a custom `fetch` that follows redirects itself still works. |
 | `fetchRetryCount?` | `number` | How many times HTTP requests are retried. Capture requests use `captureMaxRetries` when it is set. **Default** `3` |
 | `fetchRetryDelay?` | `number` | The delay between HTTP request retries in milliseconds. Capture requests do not use it: see `captureMaxRetries` for their retry waits. **Default** `3000` |
 | `flagDefinitionCacheProvider?` | `FlagDefinitionCacheProvider`<`FlagDefinitionCacheInput`\> | Optional cache provider for feature flag definitions. Allows custom caching strategies (Redis, database, etc.) for flag definitions in multi-worker environments. If not provided, defaults to in-memory cache. Without a secretKey or personalApiKey, this instance only reads cached definitions on each refresh; it does not call shouldFetchFlagDefinitions or publish definitions. With a credential, it uses the provider's fetch decision to coordinate fetching fresh definitions from PostHog and publishing them to the cache. This enables distributed coordination where only one worker fetches flags while others use cached data, reducing API calls and improving performance. **Example** `import type { FlagDefinitionCacheProvider } from 'posthog-node' class RedisCacheProvider implements FlagDefinitionCacheProvider { // ... implementation } const client = new PostHog('api-key', { flagDefinitionCacheProvider: new RedisCacheProvider(redis) })` |
@@ -4839,9 +5188,10 @@ Configuration for the logs feature on `new PostHog(key, { logs: ... })`. All fie
 | `maxQueueSize?` | `number` | The maximum number of analytics events held in memory waiting to be sent (must be higher than `flushAt`). When the queue is full, the oldest event is dropped and reported through the `'error'` event. `captureAi` events have their own queue, sized by `captureAiMaxQueueSize`, and do not count toward this limit. **Default** `10000` |
 | `metrics?` | `MetricsConfig` | Configuration for the `posthog.metrics` API (count, gauge, histogram). Set `serviceName` so series can be filtered per service in the Metrics UI. **Example** `const client = new PostHog('phc_...', { metrics: { serviceName: 'billing-worker' } }) client.metrics.count('invoices.processed')` |
 | `migratedFrom?` | `string` | The provider your email moved from, such as `'resend'`. Sent with every `posthog.emails` request. |
-| `persistence?` | `"memory"` | \- |
+| `persistence?` | `"memory"` | Storage backend for client opt-out state and super properties. Node holds state in memory only, so it resets on restart. |
 | `personalApiKey?` | `string` | **Deprecated** Use `secretKey` instead. |
 | `privacyMode?` | `boolean` | Redact prompts, outputs and error details from every event that the PostHog AI integrations (`@posthog/ai`) capture with this client. Per-call privacy settings can only add redaction. Defaults to false. |
+| `reactEmailRenderer?` | `EmailReactRenderer` | Renders the `react` element of an `emails.send`. Set it when you bundle your app, such as for Cloudflare Workers, Convex, or Vercel Edge: posthog-node doesn't bundle `@react-email/render`, so apps that never send `react` don't carry it. Without it, posthog-node loads `@react-email/render` from `node_modules` when a send has `react`. **Example** `const client = new PostHog('phc_...', { reactEmailRenderer: await import('@react-email/render') })` |
 | `readPostHogCookie?` | `boolean` \| { `optOutCapturingByDefault?`: `boolean`; `sessionIdleTimeoutSeconds?`: `number`; } | Lets the Express, NestJS, Hono and `instrumentRequest` integrations read the session ID, and the distinct ID of an identified user, from the posthog-js cookie when a request has neither tracing header. `createReactRouterErrorHandler` also reads an anonymous visitor's distinct ID, and sends their exceptions personless. Turn it on only when posthog-js stores opt-out consent in a cookie, or when you do not use opt-out: the server cannot read an opt-out that posthog-js keeps in localStorage (its default). It needs cookie-backed posthog-js persistence (the default `localStorage+cookie`, or `cookie`), the default cookie name (no `persistence_name`), and the default `__ph_opt_in_out_<token>` consent cookie name. Set `sessionIdleTimeoutSeconds` when posthog-js uses a custom `session_idle_timeout_seconds`, and set `optOutCapturingByDefault` when posthog-js uses `opt_out_capturing_by_default`, so a visitor with no consent cookie counts as opted out. A request sent right after `identify()` or `reset()` can still carry the previous identity, because posthog-js saves the cookie with a short delay. When `captureTracingHeaders` is `false`, the tracing headers are ignored and every request falls back to the cookie. To stop all request linking, also leave this option off. **Default** `false` |
 | `requestTimeout?` | `number` | Timeout in milliseconds for any calls. `captureAi` requests use `captureAiRequestTimeoutMs`. **Default** `10000` |
 | `secretKey?` | `string` | Credential for fetching local feature flag definitions, decrypting remote config and sending email. Accepts either a Personal API Key (`phx_...`) or a Project Secret API Key (`phs_...`). Local evaluation can also use definitions from `flagDefinitionCacheProvider` without this credential. Remote config payload decryption via `getRemoteConfigPayload` still requires it. `emails.send` needs a Project Secret API Key with the `transactional_email:write` scope; set `enableLocalEvaluation: false` when the key is only for email. Prefer this over the deprecated `personalApiKey` option; when both are set, `secretKey` takes precedence. **Example** `const client = new PostHog('phc_...', { secretKey: 'phs_...' })` |
@@ -4877,13 +5227,13 @@ An event as `prepareEventMessage()` builds it: the shape of `EventMessage`, with
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `disableGeoip?` | `boolean` | \- |
-| `distinctId` | `string` | \- |
-| `event` | `string` | \- |
+| `disableGeoip?` | `boolean` | Per-call `disableGeoip` flag, if provided. |
+| `distinctId` | `string` | Resolved distinct ID after checking the call, `withContext()`, and personless fallback. |
+| `event` | `string` | Final event name after SDK normalization (such as `$bot_pageview` preview renames). |
 | `options?` | `EventOptions` | The event's options, sent to capture unchanged. |
-| `properties` | `PostHogEventProperties` | \- |
-| `timestamp?` | `Date` | \- |
-| `uuid?` | `string` | \- |
+| `properties` | `PostHogEventProperties` | Merged event properties after context, `register()`, SDK defaults, and `beforeSend`. |
+| `timestamp?` | `Date` | Explicit event timestamp, if provided or set by `beforeSend`. |
+| `uuid?` | `string` | Canonical event UUID. |
 
 ### `Properties`
 
@@ -5014,12 +5364,12 @@ The queued email. A result means PostHog queued the email, not that it was deliv
 
 #### Properties
 
-| Property | Type |
-| --- | --- |
-| `flagKeys?` | `string`\[\] |
-| `groupProperties?` | `Record`<`string`, `Properties`\> |
-| `onlyEvaluateLocally?` | `boolean` |
-| `personProperties?` | `Properties` |
+| Property | Type | Description |
+| --- | --- | --- |
+| `flagKeys?` | `string`\[\] | Restrict evaluation to these flag keys. |
+| `groupProperties?` | `Record`<`string`, `Properties`\> | Group properties keyed by group type for evaluating group-targeted flags. |
+| `onlyEvaluateLocally?` | `boolean` | Skip remote `/flags` fallback and evaluate only against locally loaded flag definitions. |
+| `personProperties?` | `Properties` | Person properties used during flag evaluation instead of stored server properties. |
 
 ### `SendTemplateEmailOptions`
 
@@ -5065,10 +5415,10 @@ What `posthog.emails.setPreferences()` resolves to. Exactly one of `data` and `e
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `string` | \- |
+| `distinctId` | `string` | User distinct ID. Falls back to `withContext()` when missing or blank. |
 | `options?` | `EventOptions` | Processing options sent with this event to capture v1. |
-| `properties?` | `Record`<`string` \| `number`, `any`\> | \- |
-| `propertiesOnce?` | `Record`<`string` \| `number`, `any`\> | \- |
+| `properties?` | `Record`<`string` \| `number`, `any`\> | Person properties to overwrite (`$set`). |
+| `propertiesOnce?` | `Record`<`string` \| `number`, `any`\> | Person properties to write only when unset (`$set_once`). |
 
 ### `SeverityLevel`
 
@@ -5427,6 +5777,7 @@ Subject to change in a minor release.
 | `borderColor?` | `string` |
 | `displayIntroScreen?` | `boolean` |
 | `displayThankYouMessage?` | `boolean` |
+| `fontFamily?` | `string` |
 | `inputBackground?` | `string` |
 | `inputTextColor?` | `string` |
 | `introScreenButtonText?` | `string` |
@@ -5595,7 +5946,16 @@ Subject to change in a minor release.
 
 > **UnresolvedFlagReason** = `"experience_continuity"` | `"unsupported_definition"` | `"missing_context"` | `"unresolved_dependency"`
 
-Why local evaluation could not resolve a flag. `experience_continuity` and `unsupported_definition` come from the flag's definition, `missing_context` from the evaluation call, and `unresolved_dependency` from a flag the definition depends on.
+Why local evaluation couldn't resolve a flag.
+
+When more than one cause applies, the SDK reports the first matching reason in this order:
+
+| Reason | Cause |
+| --- | --- |
+| `experience_continuity` | The flag uses experience continuity, which local evaluation can't resolve. |
+| `unsupported_definition` | The flag uses a rule local evaluation doesn't support, such as a static cohort, an unknown operator, or a circular or missing dependency. |
+| `unresolved_dependency` | A dependency flag has a loaded definition but stayed unresolved. |
+| `missing_context` | The call didn't pass a person property, group property, or device ID the flag needs, or passed an unusable value. |
 
 ### `UnsetPersonPropertiesMessage`
 
@@ -5605,9 +5965,9 @@ Why local evaluation could not resolve a flag. `experience_continuity` and `unsu
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `distinctId` | `string` | \- |
+| `distinctId` | `string` | User distinct ID. Falls back to `withContext()` when missing or blank. |
 | `options?` | `EventOptions` | Processing options sent with this event to capture v1. |
-| `properties` | `string` \| `string`\[\] | \- |
+| `properties` | `string` \| `string`\[\] | Property name or list of property names to remove from the person profile (`$unset`). |
 
 ### `V1EventOptions`
 

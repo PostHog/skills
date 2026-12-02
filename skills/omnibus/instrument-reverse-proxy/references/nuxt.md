@@ -49,266 +49,260 @@ This guide requires a Nuxt 3 project with server-side rendering enabled (the def
 
 ## Setup
 
-1.  1
+## Create the server route
 
-    ## Create the server route
+Create a file at `server/routes/yourpath/[...path].ts`:
 
-    Create a file at `server/routes/yourpath/[...path].ts`:
+### US
 
-    ### US
+```typescript
+export default defineEventHandler(async (event) => {
+  const path = event.context.params?.path || ''
+  const url = getRequestURL(event)
+  const search = url.search || ''
 
-    ```typescript
-    export default defineEventHandler(async (event) => {
-      const path = event.context.params?.path || ''
-      const url = getRequestURL(event)
-      const search = url.search || ''
-    
-      const useAssetHost = path.startsWith('static/') || path.startsWith('array/')
-      const hostname = useAssetHost
-        ? 'us-assets.i.posthog.com'
-        : 'us.i.posthog.com'
-    
-      const targetUrl = `https://${hostname}/${path}${search}`
-    
-      // Forward headers, excluding ones that shouldn't be proxied
-      const headers = new Headers()
-      const excludedHeaders = ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'cookie']
-    
-      const requestHeaders = getRequestHeaders(event)
-      for (const [key, value] of Object.entries(requestHeaders)) {
-        const name = key.toLowerCase()
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        const isNonBearerAuth = name === 'authorization' && !/^Bearer ph[csx]_/.test(value ?? '')
-        if (value && !excludedHeaders.includes(name) && !isNonBearerAuth) {
-          headers.set(key, value)
-        }
-      }
-    
-      headers.set('host', hostname)
-    
-      // Forward client IP for geolocation
-      const clientIp = getHeader(event, 'x-forwarded-for') || getRequestIP(event)
-      if (clientIp) {
-        headers.set('x-forwarded-for', clientIp)
-      }
-    
-      // Read body as binary buffer to preserve gzip compression
-      const body = event.method !== 'GET' && event.method !== 'HEAD'
-        ? await readRawBody(event, false)
-        : undefined
-    
-      const response = await fetch(targetUrl, {
-        method: event.method,
-        headers,
-        body,
-      })
-    
-      // Copy response headers, excluding problematic ones
-      for (const [key, value] of response.headers.entries()) {
-        if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key.toLowerCase())) {
-          setResponseHeader(event, key, value)
-        }
-      }
-    
-      setResponseStatus(event, response.status)
-    
-      // Return binary response
-      const arrayBuffer = await response.arrayBuffer()
-      return Buffer.from(arrayBuffer)
-    })
-    ```
+  const useAssetHost = path.startsWith('static/') || path.startsWith('array/')
+  const hostname = useAssetHost
+    ? 'us-assets.i.posthog.com'
+    : 'us.i.posthog.com'
 
-    ### EU
+  const targetUrl = `https://${hostname}/${path}${search}`
 
-    ```typescript
-    export default defineEventHandler(async (event) => {
-      const path = event.context.params?.path || ''
-      const url = getRequestURL(event)
-      const search = url.search || ''
-    
-      const useAssetHost = path.startsWith('static/') || path.startsWith('array/')
-      const hostname = useAssetHost
-        ? 'eu-assets.i.posthog.com'
-        : 'eu.i.posthog.com'
-    
-      const targetUrl = `https://${hostname}/${path}${search}`
-    
-      // Forward headers, excluding ones that shouldn't be proxied
-      const headers = new Headers()
-      const excludedHeaders = ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'cookie']
-    
-      const requestHeaders = getRequestHeaders(event)
-      for (const [key, value] of Object.entries(requestHeaders)) {
-        const name = key.toLowerCase()
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        const isNonBearerAuth = name === 'authorization' && !/^Bearer ph[csx]_/.test(value ?? '')
-        if (value && !excludedHeaders.includes(name) && !isNonBearerAuth) {
-          headers.set(key, value)
-        }
-      }
-    
-      headers.set('host', hostname)
-    
-      // Forward client IP for geolocation
-      const clientIp = getHeader(event, 'x-forwarded-for') || getRequestIP(event)
-      if (clientIp) {
-        headers.set('x-forwarded-for', clientIp)
-      }
-    
-      // Read body as binary buffer to preserve gzip compression
-      const body = event.method !== 'GET' && event.method !== 'HEAD'
-        ? await readRawBody(event, false)
-        : undefined
-    
-      const response = await fetch(targetUrl, {
-        method: event.method,
-        headers,
-        body,
-      })
-    
-      // Copy response headers, excluding problematic ones
-      for (const [key, value] of response.headers.entries()) {
-        if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key.toLowerCase())) {
-          setResponseHeader(event, key, value)
-        }
-      }
-    
-      setResponseStatus(event, response.status)
-    
-      // Return binary response
-      const arrayBuffer = await response.arrayBuffer()
-      return Buffer.from(arrayBuffer)
-    })
-    ```
+  // Forward headers, excluding ones that shouldn't be proxied
+  const headers = new Headers()
+  const excludedHeaders = ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'cookie']
 
-    The `[...path]` in the filename is a Nuxt [catch-all route](https://nuxt.com/docs/guide/directory-structure/server#catch-all-route) that matches any path after `/yourpath/`. This handles all PostHog endpoints like `/yourpath/e`, `/yourpath/decide`, and `/yourpath/static/array.js`.
+  const requestHeaders = getRequestHeaders(event)
+  for (const [key, value] of Object.entries(requestHeaders)) {
+    const name = key.toLowerCase()
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    const isNonBearerAuth = name === 'authorization' && !/^Bearer ph[csx]_/.test(value ?? '')
+    if (value && !excludedHeaders.includes(name) && !isNonBearerAuth) {
+      headers.set(key, value)
+    }
+  }
 
-    Here's what the code does:
+  headers.set('host', hostname)
 
-    -   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
-    -   Preserves query parameters (like `?compression=gzip-js`) required for compressed requests
-    -   Forwards relevant headers while excluding ones that shouldn't be proxied, such as cookies and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the handler forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
-    -   Reads the request body as binary to preserve gzip-compressed data
-    -   Forwards the client's IP address for accurate geolocation
-    -   Returns the response as binary data to handle all content types correctly
+  // Forward client IP for geolocation
+  const clientIp = getHeader(event, 'x-forwarded-for') || getRequestIP(event)
+  if (clientIp) {
+    headers.set('x-forwarded-for', clientIp)
+  }
 
-2.  2
+  // Read body as binary buffer to preserve gzip compression
+  const body = event.method !== 'GET' && event.method !== 'HEAD'
+    ? await readRawBody(event, false)
+    : undefined
 
-    ## Update your PostHog SDK
+  const response = await fetch(targetUrl, {
+    method: event.method,
+    headers,
+    body,
+  })
 
-    Update your PostHog configuration to use your proxy path.
+  // Copy response headers, excluding problematic ones
+  for (const [key, value] of response.headers.entries()) {
+    if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key.toLowerCase())) {
+      setResponseHeader(event, key, value)
+    }
+  }
 
-    ### Using @posthog/nuxt (Nuxt 3.7+)
+  setResponseStatus(event, response.status)
 
-    If you're using the `@posthog/nuxt` module, update your `nuxt.config.ts`:
+  // Return binary response
+  const arrayBuffer = await response.arrayBuffer()
+  return Buffer.from(arrayBuffer)
+})
+```
 
-    ### US
+### EU
 
-    ```typescript
-    // nuxt.config.ts
-    export default defineNuxtConfig({
-      modules: ['@posthog/nuxt'],
-      posthogConfig: {
-        publicKey: '<ph_project_token>',
-        clientConfig: {
-          api_host: '/yourpath',
-          ui_host: 'https://us.posthog.com'
-        }
-      }
-    })
-    ```
+```typescript
+export default defineEventHandler(async (event) => {
+  const path = event.context.params?.path || ''
+  const url = getRequestURL(event)
+  const search = url.search || ''
 
-    ### EU
+  const useAssetHost = path.startsWith('static/') || path.startsWith('array/')
+  const hostname = useAssetHost
+    ? 'eu-assets.i.posthog.com'
+    : 'eu.i.posthog.com'
 
-    ```typescript
-    // nuxt.config.ts
-    export default defineNuxtConfig({
-      modules: ['@posthog/nuxt'],
-      posthogConfig: {
-        publicKey: '<ph_project_token>',
-        clientConfig: {
-          api_host: '/yourpath',
-          ui_host: 'https://eu.posthog.com'
-        }
-      }
-    })
-    ```
+  const targetUrl = `https://${hostname}/${path}${search}`
 
-    ### Using posthog-js plugin (Nuxt 3.0-3.6)
+  // Forward headers, excluding ones that shouldn't be proxied
+  const headers = new Headers()
+  const excludedHeaders = ['host', 'connection', 'content-length', 'transfer-encoding', 'accept-encoding', 'cookie']
 
-    If you're using the `posthog-js` library directly with a plugin:
+  const requestHeaders = getRequestHeaders(event)
+  for (const [key, value] of Object.entries(requestHeaders)) {
+    const name = key.toLowerCase()
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    const isNonBearerAuth = name === 'authorization' && !/^Bearer ph[csx]_/.test(value ?? '')
+    if (value && !excludedHeaders.includes(name) && !isNonBearerAuth) {
+      headers.set(key, value)
+    }
+  }
 
-    ### US
+  headers.set('host', hostname)
 
-    ```typescript
-    // plugins/posthog.client.ts
-    import { defineNuxtPlugin } from '#app'
-    import posthog from 'posthog-js'
-    
-    export default defineNuxtPlugin(() => {
-      const runtimeConfig = useRuntimeConfig()
-    
-      posthog.init(runtimeConfig.public.posthogKey, {
-        api_host: '/yourpath',
-        ui_host: 'https://us.posthog.com'
-      })
-    
-      return {
-        provide: {
-          posthog
-        }
-      }
-    })
-    ```
+  // Forward client IP for geolocation
+  const clientIp = getHeader(event, 'x-forwarded-for') || getRequestIP(event)
+  if (clientIp) {
+    headers.set('x-forwarded-for', clientIp)
+  }
 
-    ### EU
+  // Read body as binary buffer to preserve gzip compression
+  const body = event.method !== 'GET' && event.method !== 'HEAD'
+    ? await readRawBody(event, false)
+    : undefined
 
-    ```typescript
-    // plugins/posthog.client.ts
-    import { defineNuxtPlugin } from '#app'
-    import posthog from 'posthog-js'
-    
-    export default defineNuxtPlugin(() => {
-      const runtimeConfig = useRuntimeConfig()
-    
-      posthog.init(runtimeConfig.public.posthogKey, {
-        api_host: '/yourpath',
-        ui_host: 'https://eu.posthog.com'
-      })
-    
-      return {
-        provide: {
-          posthog
-        }
-      }
-    })
-    ```
+  const response = await fetch(targetUrl, {
+    method: event.method,
+    headers,
+    body,
+  })
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+  // Copy response headers, excluding problematic ones
+  for (const [key, value] of response.headers.entries()) {
+    if (!['content-encoding', 'content-length', 'transfer-encoding'].includes(key.toLowerCase())) {
+      setResponseHeader(event, key, value)
+    }
+  }
 
-3.  3
+  setResponseStatus(event, response.status)
 
-    ## Deploy your changes
+  // Return binary response
+  const arrayBuffer = await response.arrayBuffer()
+  return Buffer.from(arrayBuffer)
+})
+```
 
-    Commit and push your changes. The server route will be active once deployed.
+The `[...path]` in the filename is a Nuxt [catch-all route](https://nuxt.com/docs/guide/directory-structure/server#catch-all-route) that matches any path after `/yourpath/`. This handles all PostHog endpoints like `/yourpath/e`, `/yourpath/decide`, and `/yourpath/static/array.js`.
 
-    In development, restart your dev server after creating the server route.
+Here's what the code does:
 
-4.  ## Verify your setup
+-   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
+-   Preserves query parameters (like `?compression=gzip-js`) required for compressed requests
+-   Forwards relevant headers while excluding ones that shouldn't be proxied, such as cookies and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the handler forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
+-   Reads the request body as binary to preserve gzip-compressed data
+-   Forwards the client's IP address for accurate geolocation
+-   Returns the response as binary data to handle all content types correctly
 
-    Checkpoint
+## Update your PostHog SDK
 
-    Confirm events are flowing through your proxy:
+Update your PostHog configuration to use your proxy path.
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+### Using @posthog/nuxt (Nuxt 3.7+)
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you're using the `@posthog/nuxt` module, update your `nuxt.config.ts`:
+
+### US
+
+```typescript
+// nuxt.config.ts
+export default defineNuxtConfig({
+  modules: ['@posthog/nuxt'],
+  posthogConfig: {
+    publicKey: '<ph_project_token>',
+    clientConfig: {
+      api_host: '/yourpath',
+      ui_host: 'https://us.posthog.com'
+    }
+  }
+})
+```
+
+### EU
+
+```typescript
+// nuxt.config.ts
+export default defineNuxtConfig({
+  modules: ['@posthog/nuxt'],
+  posthogConfig: {
+    publicKey: '<ph_project_token>',
+    clientConfig: {
+      api_host: '/yourpath',
+      ui_host: 'https://eu.posthog.com'
+    }
+  }
+})
+```
+
+### Using posthog-js plugin (Nuxt 3.0-3.6)
+
+If you're using the `posthog-js` library directly with a plugin:
+
+### US
+
+```typescript
+// plugins/posthog.client.ts
+import { defineNuxtPlugin } from '#app'
+import posthog from 'posthog-js'
+
+export default defineNuxtPlugin(() => {
+  const runtimeConfig = useRuntimeConfig()
+
+  posthog.init(runtimeConfig.public.posthogKey, {
+    api_host: '/yourpath',
+    ui_host: 'https://us.posthog.com'
+  })
+
+  return {
+    provide: {
+      posthog
+    }
+  }
+})
+```
+
+### EU
+
+```typescript
+// plugins/posthog.client.ts
+import { defineNuxtPlugin } from '#app'
+import posthog from 'posthog-js'
+
+export default defineNuxtPlugin(() => {
+  const runtimeConfig = useRuntimeConfig()
+
+  posthog.init(runtimeConfig.public.posthogKey, {
+    api_host: '/yourpath',
+    ui_host: 'https://eu.posthog.com'
+  })
+
+  return {
+    provide: {
+      posthog
+    }
+  }
+})
+```
+
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+
+## Deploy your changes
+
+Commit and push your changes. The server route will be active once deployed.
+
+In development, restart your dev server after creating the server route.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

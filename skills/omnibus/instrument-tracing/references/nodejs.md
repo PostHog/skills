@@ -29,275 +29,257 @@ Both routes send OTLP spans to the same endpoint, so you can start with one and 
 
 > **Minimum version:** `posthog-node@5.52.0` or later. The native tracing API is experimental, so its options can change in a minor release. The ingestion endpoint currently returns `200` even for an unknown project token, so check your token, and confirm spans landed by searching for your `serviceName` in [Tracing](https://app.posthog.com/tracing).
 
-1.  1
+### Install posthog-node
 
-    ### Install posthog-node
+Required
 
-    Required
+### npm
 
-    ### npm
+```bash
+npm install posthog-node@6 --save
+```
 
-    ```bash
-    npm install posthog-node@6 --save
-    ```
+### Yarn
 
-    ### Yarn
+```bash
+yarn add posthog-node@6
+```
 
-    ```bash
-    yarn add posthog-node@6
-    ```
+### pnpm
 
-    ### pnpm
+```bash
+pnpm add posthog-node@6
+```
 
-    ```bash
-    pnpm add posthog-node@6
-    ```
+### Bun
 
-    ### Bun
+```bash
+bun add posthog-node@6
+```
 
-    ```bash
-    bun add posthog-node@6
-    ```
+### Enable tracing
 
-2.  2
+Required
 
-    ### Enable tracing
+Tracing is off until you set the `traces` option. There's no OpenTelemetry dependency to add.
 
-    Required
+```javascript
+import { PostHog } from 'posthog-node'
 
-    Tracing is off until you set the `traces` option. There's no OpenTelemetry dependency to add.
+export const posthog = new PostHog('<ph_project_token>', {
+  host: 'https://us.i.posthog.com',
+  traces: {
+    serviceName: 'checkout-api',
+    environment: 'production',
+  },
+})
+```
 
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    
-    export const posthog = new PostHog('<ph_project_token>', {
-      host: 'https://us.i.posthog.com',
-      traces: {
-        serviceName: 'checkout-api',
-        environment: 'production',
-      },
-    })
-    ```
+| Option | Description |
+| --- | --- |
+| `serviceName` | Identifies the service in the Tracing UI. Maps to `service.name` |
+| `serviceVersion` | Release version. Maps to `service.version` |
+| `environment` | Deployment environment, e.g. `production`. Maps to `deployment.environment` |
+| `resourceAttributes` | Additional OpenTelemetry resource attributes |
 
-    | Option | Description |
-    | --- | --- |
-    | `serviceName` | Identifies the service in the Tracing UI. Maps to `service.name` |
-    | `serviceVersion` | Release version. Maps to `service.version` |
-    | `environment` | Deployment environment, e.g. `production`. Maps to `deployment.environment` |
-    | `resourceAttributes` | Additional OpenTelemetry resource attributes |
+Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication).
 
-    Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication).
+See the [Node.js SDK docs](https://posthog.com/docs/libraries/node.md#tracesconfig) for batching, queue, and span-limit options, and [`beforeSpanSend`](https://posthog.com/docs/libraries/node.md#beforespansendfn) for scrubbing attributes or dropping spans before they're exported.
 
-    See the [Node.js SDK docs](https://posthog.com/docs/libraries/node.md#tracesconfig) for batching, queue, and span-limit options, and [`beforeSpanSend`](https://posthog.com/docs/libraries/node.md#beforespansendfn) for scrubbing attributes or dropping spans before they're exported.
+### Create spans
 
-3.  3
+Required
 
-    ### Create spans
+`withSpan` runs a callback with a span active for its duration and ends the span for you. Spans created inside the callback nest underneath it automatically.
 
-    Required
+```javascript
+await posthog.withSpan('POST /checkout', { kind: 'server' }, async (span) => {
+  span.setAttribute('plan', user.plan)
 
-    `withSpan` runs a callback with a span active for its duration and ends the span for you. Spans created inside the callback nest underneath it automatically.
+  const order = await posthog.withSpan('create-order', () => createOrder(cart))
+  await posthog.withSpan('charge-card', () => stripe.charge(order))
 
-    ```javascript
-    await posthog.withSpan('POST /checkout', { kind: 'server' }, async (span) => {
-      span.setAttribute('plan', user.plan)
-    
-      const order = await posthog.withSpan('create-order', () => createOrder(cart))
-      await posthog.withSpan('charge-card', () => stripe.charge(order))
-    
-      return order
-    })
-    ```
+  return order
+})
+```
 
-    If the callback throws or rejects, the span records the exception, its status is set to `error`, and your original error propagates unchanged.
+If the callback throws or rejects, the span records the exception, its status is set to `error`, and your original error propagates unchanged.
 
-    Span names should be low-cardinality operation names – `GET /users/:id`, not `GET /users/123`. Variable values belong in attributes.
+Span names should be low-cardinality operation names – `GET /users/:id`, not `GET /users/123`. Variable values belong in attributes.
 
-    For work that can't wrap a callback, `startSpan` returns a span you end yourself. See the [Node.js SDK docs](https://posthog.com/docs/libraries/node.md#traces) for the full span API and for continuing a trace across services with W3C `traceparent` headers.
+For work that can't wrap a callback, `startSpan` returns a span you end yourself. See the [Node.js SDK docs](https://posthog.com/docs/libraries/node.md#traces) for the full span API and for continuing a trace across services with W3C `traceparent` headers.
 
-4.  4
+### Link spans to people and sessions
 
-    ### Link spans to people and sessions
+Recommended
 
-    Recommended
+Spans created inside a PostHog request context carry `posthogDistinctId` and `sessionId` attributes, which is what makes a trace reachable from a person or a Session Replay recording.
 
-    Spans created inside a PostHog request context carry `posthogDistinctId` and `sessionId` attributes, which is what makes a trace reachable from a person or a Session Replay recording.
+```javascript
+posthog.withContext({ distinctId: user.id, sessionId }, async () => {
+  await posthog.withSpan('POST /checkout', () => processOrder())
+})
+```
 
-    ```javascript
-    posthog.withContext({ distinctId: user.id, sessionId }, async () => {
-      await posthog.withSpan('POST /checkout', () => processOrder())
-    })
-    ```
+If you use Express, the [PostHog middleware](https://posthog.com/docs/libraries/node.md#setupexpressrequestcontext) sets this up for every request, and reads the `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers that [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) sends from the browser.
 
-    If you use Express, the [PostHog middleware](https://posthog.com/docs/libraries/node.md#setupexpressrequestcontext) sets this up for every request, and reads the `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers that [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) sends from the browser.
+### Flush before the process exits
 
-5.  5
+Recommended
 
-    ### Flush before the process exits
+Queued spans are exported on an interval, so a short-lived process can exit before they're sent. Both `flush()` and `shutdown()` export spans that have already ended.
 
-    Recommended
+```javascript
+export const handler = async () => {
+  await posthog.withSpan('handler', () => doWork())
+  await posthog.flush()
+}
+```
 
-    Queued spans are exported on an interval, so a short-lived process can exit before they're sent. Both `flush()` and `shutdown()` export spans that have already ended.
-
-    ```javascript
-    export const handler = async () => {
-      await posthog.withSpan('handler', () => doWork())
-      await posthog.flush()
-    }
-    ```
-
-    In a serverless handler, call `flush()` rather than `shutdown()`: the container is reused across invocations, so `shutdown()` would throw away the connection pool and the flag cache. Call `shutdown()` when the process is genuinely exiting.
+In a serverless handler, call `flush()` rather than `shutdown()`: the container is reused across invocations, so `shutdown()` would throw away the connection pool and the flag cache. Call `shutdown()` when the process is genuinely exiting.
 
 ## With OpenTelemetry
 
-1.  1
+### Install OpenTelemetry packages
 
-    ### Install OpenTelemetry packages
+Required
 
-    Required
+For the complete SDK reference, see the [OpenTelemetry JavaScript docs](https://opentelemetry.io/docs/languages/js/).
 
-    For the complete SDK reference, see the [OpenTelemetry JavaScript docs](https://opentelemetry.io/docs/languages/js/).
+```bash
+npm install @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base @opentelemetry/resources @opentelemetry/semantic-conventions @opentelemetry/exporter-trace-otlp-proto
+```
 
-    ```bash
-    npm install @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base @opentelemetry/resources @opentelemetry/semantic-conventions @opentelemetry/exporter-trace-otlp-proto
-    ```
+`@opentelemetry/exporter-trace-otlp-proto` is the OTLP HTTP/protobuf trace exporter. The similarly named `-otlp-http` package sends HTTP/JSON and `-otlp-grpc` sends gRPC, so pick `-proto` to match this guide.
 
-    `@opentelemetry/exporter-trace-otlp-proto` is the OTLP HTTP/protobuf trace exporter. The similarly named `-otlp-http` package sends HTTP/JSON and `-otlp-grpc` sends gRPC, so pick `-proto` to match this guide.
+### Get your project token
 
-2.  2
+Required
 
-    ### Get your project token
+You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
+You can find your project token in [Project settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+### Configure the SDK
 
-    You can find your project token in [Project settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
 
-    ### Configure the SDK
+```javascript
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
+import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base'
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
+import { resourceFromAttributes } from '@opentelemetry/resources'
+import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions'
 
-    Required
+const exporter = new OTLPTraceExporter({
+  url: 'https://us.i.posthog.com/i/v1/traces',
+  headers: {
+    Authorization: 'Bearer <ph_project_token>',
+  },
+})
 
-    Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
+const provider = new NodeTracerProvider({
+  resource: resourceFromAttributes({
+    [ATTR_SERVICE_NAME]: 'my-service',
+  }),
+  spanProcessors: [new BatchSpanProcessor(exporter)],
+})
 
-    ```javascript
-    import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
-    import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base'
-    import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
-    import { resourceFromAttributes } from '@opentelemetry/resources'
-    import { ATTR_SERVICE_NAME } from '@opentelemetry/semantic-conventions'
-    
-    const exporter = new OTLPTraceExporter({
-      url: 'https://us.i.posthog.com/i/v1/traces',
-      headers: {
-        Authorization: 'Bearer <ph_project_token>',
-      },
-    })
-    
-    const provider = new NodeTracerProvider({
-      resource: resourceFromAttributes({
-        [ATTR_SERVICE_NAME]: 'my-service',
-      }),
-      spanProcessors: [new BatchSpanProcessor(exporter)],
-    })
-    
-    provider.register()
-    ```
+provider.register()
+```
 
-    Alternatively, configure the exporter with environment variables:
+Alternatively, configure the exporter with environment variables:
 
-    ```bash
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
-    OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
-    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/protobuf"
-    OTEL_SERVICE_NAME="my-service"
-    ```
+```bash
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
+OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL="http/protobuf"
+OTEL_SERVICE_NAME="my-service"
+```
 
-    > **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
+> **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
 
-4.  4
+### Create spans
 
-    ### Create spans
+Required
 
-    Required
+Wrap the operations you want to measure in spans, and attach attributes for context.
 
-    Wrap the operations you want to measure in spans, and attach attributes for context.
+```javascript
+import { trace, SpanStatusCode } from '@opentelemetry/api'
 
-    ```javascript
-    import { trace, SpanStatusCode } from '@opentelemetry/api'
-    
-    const tracer = trace.getTracer('my-service')
-    
-    function chargeCustomer(customerId) {
-      return tracer.startActiveSpan('charge-customer', (span) => {
-        try {
-          span.setAttribute('customer.id', customerId)
-          // ... do work ...
-          span.setStatus({ code: SpanStatusCode.OK })
-        } catch (err) {
-          span.recordException(err)
-          span.setStatus({ code: SpanStatusCode.ERROR })
-          throw err
-        } finally {
-          span.end()
-        }
-      })
+const tracer = trace.getTracer('my-service')
+
+function chargeCustomer(customerId) {
+  return tracer.startActiveSpan('charge-customer', (span) => {
+    try {
+      span.setAttribute('customer.id', customerId)
+      // ... do work ...
+      span.setStatus({ code: SpanStatusCode.OK })
+    } catch (err) {
+      span.recordException(err)
+      span.setStatus({ code: SpanStatusCode.ERROR })
+      throw err
+    } finally {
+      span.end()
     }
-    ```
+  })
+}
+```
 
-    To link spans to people and sessions, add the optional PostHog context processor to your existing provider. Use your existing `PostHog` client as `posthog`:
+To link spans to people and sessions, add the optional PostHog context processor to your existing provider. Use your existing `PostHog` client as `posthog`:
 
-    ```javascript
-    import { PostHogContextSpanProcessor } from 'posthog-node/otel'
-    
-    const provider = new NodeTracerProvider({
-      resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: 'my-service' }),
-      spanProcessors: [
-        new PostHogContextSpanProcessor(posthog),
-        new BatchSpanProcessor(exporter),
-      ],
-    })
-    ```
+```javascript
+import { PostHogContextSpanProcessor } from 'posthog-node/otel'
 
-    Use this configuration in place of the provider configuration above. Keep your existing exporter and sampler. Register the processor before requests start.
+const provider = new NodeTracerProvider({
+  resource: resourceFromAttributes({ [ATTR_SERVICE_NAME]: 'my-service' }),
+  spanProcessors: [
+    new PostHogContextSpanProcessor(posthog),
+    new BatchSpanProcessor(exporter),
+  ],
+})
+```
 
-    For Express, put [`setupExpressRequestContext`](https://posthog.com/docs/libraries/node.md#setupexpressrequestcontext) before your routes. It reads the browser tracing headers and adds missing `posthogDistinctId` and `sessionId` attributes to the active request span. The processor adds the same attributes to child spans when they start. Configure [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) for your backend hostname in the browser SDK.
+Use this configuration in place of the provider configuration above. Keep your existing exporter and sampler. Register the processor before requests start.
 
-    For a custom integration, call `enrichCurrentSpan(posthog)` from `posthog-node/otel` after you set the IDs inside `posthog.withContext()`. The helper is also exported from the main `posthog-node` entry without loading OpenTelemetry. It requires the registered processor. It does not manage another framework's request lifetime.
+For Express, put [`setupExpressRequestContext`](https://posthog.com/docs/libraries/node.md#setupexpressrequestcontext) before your routes. It reads the browser tracing headers and adds missing `posthogDistinctId` and `sessionId` attributes to the active request span. The processor adds the same attributes to child spans when they start. Configure [`tracing_headers`](https://posthog.com/docs/libraries/js/config.md#tracing-headers) for your backend hostname in the browser SDK.
 
-    At explicit request entry, the processor also fills missing IDs on the nearest recording server ancestor through parent span objects it has observed. This covers HTTP spans that start before framework middleware. If a sampler drops an intermediate span, that parent chain cannot be verified, so the earlier server span stays unchanged. New recording spans inside the request still receive context.
+For a custom integration, call `enrichCurrentSpan(posthog)` from `posthog-node/otel` after you set the IDs inside `posthog.withContext()`. The helper is also exported from the main `posthog-node` entry without loading OpenTelemetry. It requires the registered processor. It does not manage another framework's request lifetime.
 
-    Existing `sessionId` and `posthogDistinctId` span attributes take precedence. Set authenticated application identity with `posthogDistinctId`. Missing IDs stay absent. Express context stays active for work that the handler starts, including promises and timers that run after the response ends. A background job that needs its own IDs should start a fresh context with `fresh: true`. To end a context at a fixed point, pass `ContextOptions.signal` and abort it. The processor does not create a session, recording, trace provider, or exporter.
+At explicit request entry, the processor also fills missing IDs on the nearest recording server ancestor through parent span objects it has observed. This covers HTTP spans that start before framework middleware. If a sampler drops an intermediate span, that parent chain cannot be verified, so the earlier server span stays unchanged. New recording spans inside the request still receive context.
 
-1.  ## Test your setup
+Existing `sessionId` and `posthogDistinctId` span attributes take precedence. Set authenticated application identity with `posthogDistinctId`. Missing IDs stay absent. Express context stays active for work that the handler starts, including promises and timers that run after the response ends. A background job that needs its own IDs should start a fresh context with `fresh: true`. To end a context at a fixed point, pass `ContextOptions.signal` and abort it. The processor does not create a session, recording, trace provider, or exporter.
 
-    Checkpoint
+## Test your setup
 
-    *Confirm spans are reaching PostHog*
+Checkpoint
 
-    Whichever route you took:
+*Confirm spans are reaching PostHog*
 
-    1.  Run your application and trigger the instrumented code
-    2.  Open the PostHog Tracing interface
-    3.  Confirm your spans and traces appear
+Whichever route you took:
 
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+1.  Run your application and trigger the instrumented code
+2.  Open the PostHog Tracing interface
+3.  Confirm your spans and traces appear
 
-3.  ## Next steps
+[View your traces in PostHog](https://app.posthog.com/tracing)
 
-    Checkpoint
+## Next steps
 
-    *What you can do with your traces*
+Checkpoint
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
-    | **Explore traces** | Read a trace as a waterfall to see where time goes |
-    | **Filter spans** | Narrow down by service, status, duration, and attributes |
-    | **Propagate context** | Pass trace context across services so spans join the same trace |
+*What you can do with your traces*
 
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+| Action | Description |
+| --- | --- |
+| **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
+| **Explore traces** | Read a trace as a waterfall to see where time goes |
+| **Filter spans** | Narrow down by service, status, duration, and attributes |
+| **Propagate context** | Pass trace context across services so spans join the same trace |
+
+[View your traces in PostHog](https://app.posthog.com/tracing)

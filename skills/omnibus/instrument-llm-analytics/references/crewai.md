@@ -29,165 +29,155 @@ Skip the manual setup — run this in your project and the wizard installs the S
 
 ![](https://posthog.com/static/wizard-1-86ffa0845d4096a755eace96769d7d51.png)Let AI instrument your LLM calls for you
 
-1.  1
+## Install the PostHog SDK
 
-    ## Install the PostHog SDK
+Required
 
-    Required
+Setting up analytics starts with installing the PostHog SDK. CrewAI uses LiteLLM under the hood, and PostHog integrates with LiteLLM's callback system.
 
-    Setting up analytics starts with installing the PostHog SDK. CrewAI uses LiteLLM under the hood, and PostHog integrates with LiteLLM's callback system.
+```bash
+pip install posthog~=8.0
+```
 
-    ```bash
-    pip install posthog~=8.0
-    ```
+## Install CrewAI
 
-2.  2
+Required
 
-    ## Install CrewAI
+Install CrewAI. PostHog instruments your LLM calls through LiteLLM's callback system that CrewAI uses natively.
 
-    Required
+```bash
+pip install crewai litellm
+```
 
-    Install CrewAI. PostHog instruments your LLM calls through LiteLLM's callback system that CrewAI uses natively.
+## Configure PostHog with LiteLLM
 
-    ```bash
-    pip install crewai litellm
-    ```
+Required
 
-3.  3
+Set your PostHog project token and host as environment variables, then configure LiteLLM to use PostHog as a callback handler. You can find your project token in [your project settings](https://app.posthog.com/settings/project).
 
-    ## Configure PostHog with LiteLLM
+```python
+import os
+import litellm
+from crewai import Agent, Task, Crew, LLM
 
-    Required
+# Set PostHog environment variables
+os.environ["POSTHOG_API_KEY"] = "<ph_project_token>"
+os.environ["POSTHOG_API_URL"] = "https://us.i.posthog.com"
 
-    Set your PostHog project token and host as environment variables, then configure LiteLLM to use PostHog as a callback handler. You can find your project token in [your project settings](https://app.posthog.com/settings/project).
+# Enable PostHog callbacks in LiteLLM
+litellm.success_callback = ["posthog"]
+litellm.failure_callback = ["posthog"]
+```
 
-    ```python
-    import os
-    import litellm
-    from crewai import Agent, Task, Crew, LLM
-    
-    # Set PostHog environment variables
-    os.environ["POSTHOG_API_KEY"] = "<ph_project_token>"
-    os.environ["POSTHOG_API_URL"] = "https://us.i.posthog.com"
-    
-    # Enable PostHog callbacks in LiteLLM
-    litellm.success_callback = ["posthog"]
-    litellm.failure_callback = ["posthog"]
-    ```
+**How this works**
 
-    **How this works**
+CrewAI can route LLM calls either through its own provider clients or through LiteLLM. PostHog hooks into LiteLLM's callback system, so you need `is_litellm=True` on the `LLM` you pass to your agents. With it, PostHog captures every call as an `$ai_generation` event, without proxying your calls.
 
-    CrewAI can route LLM calls either through its own provider clients or through LiteLLM. PostHog hooks into LiteLLM's callback system, so you need `is_litellm=True` on the `LLM` you pass to your agents. With it, PostHog captures every call as an `$ai_generation` event, without proxying your calls.
+## Run your crew
 
-4.  4
+Required
 
-    ## Run your crew
+Run your CrewAI agents as normal. PostHog automatically captures an `$ai_generation` event for each LLM call. LiteLLM's callback does not see the tools your agents call. Capture a tool's own execution as a span from inside the tool itself instead, as `my_tool` does below.
 
-    Required
+```python
+from posthog import Posthog
+from crewai.tools import tool
+import time, uuid
 
-    Run your CrewAI agents as normal. PostHog automatically captures an `$ai_generation` event for each LLM call. LiteLLM's callback does not see the tools your agents call. Capture a tool's own execution as a span from inside the tool itself instead, as `my_tool` does below.
+posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
 
-    ```python
-    from posthog import Posthog
-    from crewai.tools import tool
-    import time, uuid
-    
-    posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
-    
-    trace_id = str(uuid.uuid4())
-    
-    @tool
-    def my_tool(query: str) -> str:
-        """Describe what your tool does."""
-        start = time.time()
-        result = run_tool(query)
-    
-        posthog.capture(
-            distinct_id="user_123",
-            event="$ai_span",
-            properties={
-                "$ai_trace_id": trace_id,
-                "$ai_session_id": "conversation-abc",
-                "$ai_span_id": str(uuid.uuid4()),
-                "$ai_span_name": "my_tool",
-                "$ai_input_state": {"query": query},
-                "$ai_output_state": result,
-                "$ai_latency": time.time() - start,
-            },
-        )
-        return result
-    
-    # is_litellm=True routes calls through LiteLLM so the PostHog
-    # callback fires. Without it, CrewAI uses its own provider client
-    # and no events are captured.
-    llm = LLM(
-        model="gpt-4o-mini",
-        is_litellm=True,
-        metadata={
-            "user_id": "user_123",
-            "$ai_session_id": "conversation-abc",
+trace_id = str(uuid.uuid4())
+
+@tool
+def my_tool(query: str) -> str:
+    """Describe what your tool does."""
+    start = time.time()
+    result = run_tool(query)
+
+    posthog.capture(
+        distinct_id="user_123",
+        event="$ai_span",
+        properties={
             "$ai_trace_id": trace_id,
+            "$ai_session_id": "conversation-abc",
+            "$ai_span_id": str(uuid.uuid4()),
+            "$ai_span_name": "my_tool",
+            "$ai_input_state": {"query": query},
+            "$ai_output_state": result,
+            "$ai_latency": time.time() - start,
         },
     )
-    
-    researcher = Agent(
-        role="Researcher",
-        goal="Find the weather in a city",
-        backstory="You are an expert wildlife researcher.",
-        llm=llm,
-        tools=[my_tool],
-    )
-    
-    task = Task(
-        description="Find the weather in Paris.",
-        expected_output="The weather in Paris.",
-        agent=researcher,
-    )
-    
-    crew = Crew(agents=[researcher], tasks=[task])
-    result = crew.kickoff()
-    print(result)
-    ```
+    return result
 
-    You can expect captured `$ai_generation` events to have the following properties:
+# is_litellm=True routes calls through LiteLLM so the PostHog
+# callback fires. Without it, CrewAI uses its own provider client
+# and no events are captured.
+llm = LLM(
+    model="gpt-4o-mini",
+    is_litellm=True,
+    metadata={
+        "user_id": "user_123",
+        "$ai_session_id": "conversation-abc",
+        "$ai_trace_id": trace_id,
+    },
+)
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
-    | `$ai_latency` | The latency of the LLM call in seconds |
-    | `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
-    | `$ai_tools` | Tools and functions available to the LLM |
-    | `$ai_input` | List of messages sent to the LLM |
-    | `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
-    | `$ai_output_choices` | List of response choices from the LLM |
-    | `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
-    | `$ai_total_cost_usd` | The total cost in USD (input + output) |
-    | [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
+researcher = Agent(
+    role="Researcher",
+    goal="Find the weather in a city",
+    backstory="You are an expert wildlife researcher.",
+    llm=llm,
+    tools=[my_tool],
+)
 
-5.  ## Verify traces and generations
+task = Task(
+    description="Find the weather in Paris.",
+    expected_output="The weather in Paris.",
+    agent=researcher,
+)
 
-    Recommended
+crew = Crew(agents=[researcher], tasks=[task])
+result = crew.kickoff()
+print(result)
+```
 
-    *Confirm LLM events are being sent to PostHog*
+You can expect captured `$ai_generation` events to have the following properties:
 
-    Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
+| Property | Description |
+| --- | --- |
+| `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
+| `$ai_latency` | The latency of the LLM call in seconds |
+| `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
+| `$ai_tools` | Tools and functions available to the LLM |
+| `$ai_input` | List of messages sent to the LLM |
+| `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
+| `$ai_output_choices` | List of response choices from the LLM |
+| `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
+| `$ai_total_cost_usd` | The total cost in USD (input + output) |
+| [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
 
-    ![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
+## Verify traces and generations
 
-    [Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
+Recommended
 
-6.  5
+*Confirm LLM events are being sent to PostHog*
 
-    ## Next steps
+Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
 
-    Recommended
+![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
 
-    Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+[Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
 
-    | Resource | Description |
-    | --- | --- |
-    | [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
-    | [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
-    | [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
-    | [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
-    | [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |
+## Next steps
+
+Recommended
+
+Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+
+| Resource | Description |
+| --- | --- |
+| [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
+| [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
+| [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
+| [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
+| [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |

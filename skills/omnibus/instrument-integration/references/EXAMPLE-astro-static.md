@@ -14,7 +14,7 @@ This is an [Astro](https://astro.build/) static site (SSG) example demonstrating
 It uses the PostHog web snippet directly and shows how to:
 
 - Initialize PostHog in a static Astro site using a reusable component
-- Identify users after login
+- Identify users on login and restore identity on page reloads
 - Track custom events from pages
 - Capture errors via `posthog.captureException()`
 - Reset PostHog state on logout
@@ -38,14 +38,14 @@ pnpm install
 
 ### 2. Configure environment variables
 
-Create a `.env` file in the project root:
+Copy `.env.example` to `.env` in the project root and set your project token:
 
 ```bash
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Get your PostHog project token from your project settings in PostHog. If the token is missing, the app still builds and runs: in development it logs a warning naming the variable and skips PostHog initialization.
+Get your PostHog project token from your project settings in PostHog. Leave `PUBLIC_POSTHOG_PROJECT_TOKEN` blank until you have a real token. When the token is unset, the app still builds and runs: in development it logs an error naming the variable and skips PostHog initialization.
 
 ### 3. Run the development server
 
@@ -80,15 +80,21 @@ src/
 
 ### PostHog initialization (`src/components/posthog.astro`)
 
-The PostHog snippet is included as an inline script to prevent Astro from processing it:
+The PostHog snippet is included as an inline script to prevent Astro from processing it, and only initializes when `PUBLIC_POSTHOG_PROJECT_TOKEN` is configured:
 
 ```astro
-<script is:inline>
+<script is:inline define:vars={{ apiKey: import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN, apiHost: import.meta.env.PUBLIC_POSTHOG_HOST, isDev: import.meta.env.DEV }}>
   !function(t,e){...}(document,window.posthog||[]);
-  posthog.init('<ph_project_token>', {
-    api_host: 'https://us.i.posthog.com',
-    defaults: '2026-08-30'
-  })
+  if (apiKey && apiKey.trim()) {
+    posthog.init(apiKey, {
+      api_host: apiHost || 'https://us.i.posthog.com',
+      defaults: '2026-08-30'
+    })
+    const currentUser = localStorage.getItem('currentUser')
+    if (currentUser) {
+      posthog.identify(getUserId(currentUser), { username: currentUser })
+    }
+  }
 </script>
 ```
 
@@ -96,27 +102,26 @@ The `is:inline` directive is required to prevent TypeScript errors about `window
 
 ### User identification (`src/pages/index.astro`)
 
-After a successful "login", the app identifies the user and captures a login event:
+After a successful login, the app identifies the user with a stable user ID and captures a login event:
 
 ```javascript
-window.posthog?.identify(username);
+window.posthog?.identify(getUserId(username), { username });
 window.posthog?.capture("user_logged_in");
 ```
 
-Identification happens **only on login**, all further requests will automatically use the same distinct ID.
+Identification runs on login and on page reloads when a logged-in session is restored from `localStorage`, keeping `username` in person properties rather than event properties.
 
 ### Event tracking (`src/pages/burrito.astro`)
 
-The burrito page tracks a custom event when a user "considers" the burrito:
+The burrito page tracks a custom event when a user considers a burrito:
 
 ```javascript
 window.posthog?.capture("burrito_considered", {
   total_considerations: newCount,
-  username: currentUser,
 });
 ```
 
-This shows how to attach useful properties to events (e.g. counts, usernames).
+Attach safe non-PII metadata such as counts to event properties.
 
 ### Error tracking (`src/pages/profile.astro`)
 
@@ -132,12 +137,15 @@ try {
 
 ### Logout and session reset (`src/components/Header.astro`)
 
-On logout, both the local auth state and PostHog state are cleared:
+When logging out of an authenticated session, capture the logout event before resetting PostHog:
 
 ```javascript
-window.posthog?.capture("user_logged_out");
-localStorage.removeItem("currentUser");
-window.posthog?.reset();
+if (currentUser) {
+  window.posthog?.capture("user_logged_out");
+  localStorage.removeItem("currentUser");
+  localStorage.removeItem("burritoConsiderations");
+  window.posthog?.reset();
+}
 ```
 
 `posthog.reset()` clears the current distinct ID and session so the next login starts a fresh identity.
@@ -172,7 +180,7 @@ This example does not proxy requests: it has no server to run a proxy on, so the
 ## .env.example
 
 ```example
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -236,13 +244,14 @@ export default defineConfig({});
 
   function handleLogout() {
     const currentUser = localStorage.getItem('currentUser');
+    // Only capture logout and reset PostHog when transitioning out of an authenticated session.
     if (currentUser) {
       window.posthog?.capture('user_logged_out');
+      localStorage.removeItem('currentUser');
+      localStorage.removeItem('burritoConsiderations');
+      // Reset the PostHog instance to clear the user session
+      window.posthog?.reset();
     }
-    localStorage.removeItem('currentUser');
-    localStorage.removeItem('burritoConsiderations');
-    // IMPORTANT: Reset the PostHog instance to clear the user session
-    window.posthog?.reset();
     window.location.href = '/';
   }
 
@@ -321,16 +330,31 @@ export default defineConfig({});
 // Uses is:inline to prevent Astro from processing the script
 ---
 <script is:inline define:vars={{ apiKey: import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN, apiHost: import.meta.env.PUBLIC_POSTHOG_HOST, isDev: import.meta.env.DEV }}>
+  function getUserId(username) {
+    const key = `demo-user-id:${username}`;
+    const existing = window.localStorage.getItem(key);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    window.localStorage.setItem(key, id);
+    return id;
+  }
+
   // POSTHOG_BROWSER_SNIPPET_START
   !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
   // POSTHOG_BROWSER_SNIPPET_END
-  if (apiKey) {
+  // Leave the client uninitialized when the token is missing instead of passing an empty or placeholder key.
+  if (apiKey && apiKey.trim()) {
     posthog.init(apiKey, {
       api_host: apiHost || 'https://us.i.posthog.com',
       defaults: '2026-08-30'
     })
+    // Re-identify an existing authenticated session on page load or reload using the stable user ID.
+    const currentUser = localStorage.getItem('currentUser')
+    if (currentUser) {
+      posthog.identify(getUserId(currentUser), { username: currentUser })
+    }
   } else if (isDev) {
-    console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog init.')
+    console.error('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured')
   }
 </script>
 
@@ -476,6 +500,7 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
   }
 
   function handleConsideration() {
+    // Skip capture when no user is logged in instead of using a fallback identity.
     const currentUser = localStorage.getItem('currentUser');
     if (!currentUser) return;
 
@@ -497,10 +522,9 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
       successMessage.style.display = 'none';
     }, 2000);
 
-    // Capture burrito consideration event in PostHog
+    // Capture burrito consideration event without PII such as username in event properties.
     window.posthog?.capture('burrito_considered', {
-      total_considerations: newCount,
-      username: currentUser
+      total_considerations: newCount
     });
   }
 
@@ -587,13 +611,25 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
     }
   }
 
+  // Stands in for your auth system: each username gets a stable user id, the way a user
+  // record's primary key would. Identify with that id, never with the username or email.
+  function getUserId(username) {
+    const key = `demo-user-id:${username}`;
+    const existing = window.localStorage.getItem(key);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    window.localStorage.setItem(key, id);
+    return id;
+  }
+
   function handleLogin(event) {
     event.preventDefault();
 
-    const username = document.getElementById('username').value;
+    const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
     const errorMessage = document.getElementById('error-message');
 
+    // Reject blank login inputs before calling identify or capture rather than using a fallback identity.
     if (!username || !password) {
       errorMessage.textContent = 'Please provide both username and password';
       errorMessage.style.display = 'block';
@@ -606,8 +642,8 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
       localStorage.setItem('burritoConsiderations', '0');
     }
 
-    // Identify the user in PostHog (once on login is enough)
-    window.posthog?.identify(username);
+    // Identify the user with a stable user ID and pass username as a person property.
+    window.posthog?.identify(getUserId(username), { username });
     window.posthog?.capture('user_logged_in');
 
     // Clear form

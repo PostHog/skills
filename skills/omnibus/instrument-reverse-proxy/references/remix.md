@@ -51,187 +51,181 @@ This guide requires a Remix project with a server runtime (Node.js, Deno, or Clo
 
 ## Setup
 
-1.  1
+## Create the resource route
 
-    ## Create the resource route
+Create a file at `app/routes/yourpath.$.tsx`:
 
-    Create a file at `app/routes/yourpath.$.tsx`:
+### US
 
-    ### US
+```jsx
+import type { ActionFunction, LoaderFunction } from "@remix-run/node"
 
-    ```jsx
-    import type { ActionFunction, LoaderFunction } from "@remix-run/node"
-    
-    const API_HOST = "us.i.posthog.com"
-    const ASSET_HOST = "us-assets.i.posthog.com"
-    
-    const posthogProxy = async (request: Request) => {
-      const url = new URL(request.url)
-      const pathname = url.pathname
-      const useAssetHost = pathname.startsWith("/yourpath/static/") || pathname.startsWith("/yourpath/array/")
-      const hostname = useAssetHost ? ASSET_HOST : API_HOST
-    
-      const newUrl = new URL(url)
-      newUrl.protocol = "https"
-      newUrl.hostname = hostname
-      newUrl.port = "443"
-      newUrl.pathname = newUrl.pathname.replace(/^\/yourpath/, "")
-    
-      const headers = new Headers(request.headers)
-      headers.set("host", hostname)
-      // Remove cookies before forwarding to PostHog
-      headers.delete("cookie")
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(headers.get("authorization") ?? "")) {
-        headers.delete("authorization")
-      }
-      headers.delete("accept-encoding")
-    
-      const response = await fetch(newUrl, {
-        method: request.method,
-        headers,
-        body: request.body,
-        // @ts-ignore - duplex is required for streaming request bodies
-        duplex: 'half',
-      })
-    
-      const responseHeaders = new Headers(response.headers)
-      responseHeaders.delete("content-encoding")
-      responseHeaders.delete("content-length")
-    
-      const data = await response.arrayBuffer()
-    
-      return new Response(data, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: responseHeaders,
-      })
-    }
-    
-    export const loader: LoaderFunction = async ({ request }) =>
-      posthogProxy(request)
-    
-    export const action: ActionFunction = async ({ request }) =>
-      posthogProxy(request)
-    ```
+const API_HOST = "us.i.posthog.com"
+const ASSET_HOST = "us-assets.i.posthog.com"
 
-    ### EU
+const posthogProxy = async (request: Request) => {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+  const useAssetHost = pathname.startsWith("/yourpath/static/") || pathname.startsWith("/yourpath/array/")
+  const hostname = useAssetHost ? ASSET_HOST : API_HOST
 
-    ```jsx
-    import type { ActionFunction, LoaderFunction } from "@remix-run/node"
-    
-    const API_HOST = "eu.i.posthog.com"
-    const ASSET_HOST = "eu-assets.i.posthog.com"
-    
-    const posthogProxy = async (request: Request) => {
-      const url = new URL(request.url)
-      const pathname = url.pathname
-      const useAssetHost = pathname.startsWith("/yourpath/static/") || pathname.startsWith("/yourpath/array/")
-      const hostname = useAssetHost ? ASSET_HOST : API_HOST
-    
-      const newUrl = new URL(url)
-      newUrl.protocol = "https"
-      newUrl.hostname = hostname
-      newUrl.port = "443"
-      newUrl.pathname = newUrl.pathname.replace(/^\/yourpath/, "")
-    
-      const headers = new Headers(request.headers)
-      headers.set("host", hostname)
-      // Remove cookies before forwarding to PostHog
-      headers.delete("cookie")
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(headers.get("authorization") ?? "")) {
-        headers.delete("authorization")
-      }
-      headers.delete("accept-encoding")
-    
-      const response = await fetch(newUrl, {
-        method: request.method,
-        headers,
-        body: request.body,
-        // @ts-ignore - duplex is required for streaming request bodies
-        duplex: 'half',
-      })
-    
-      const responseHeaders = new Headers(response.headers)
-      responseHeaders.delete("content-encoding")
-      responseHeaders.delete("content-length")
-    
-      const data = await response.arrayBuffer()
-    
-      return new Response(data, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: responseHeaders,
-      })
-    }
-    
-    export const loader: LoaderFunction = async ({ request }) =>
-      posthogProxy(request)
-    
-    export const action: ActionFunction = async ({ request }) =>
-      posthogProxy(request)
-    ```
+  const newUrl = new URL(url)
+  newUrl.protocol = "https"
+  newUrl.hostname = hostname
+  newUrl.port = "443"
+  newUrl.pathname = newUrl.pathname.replace(/^\/yourpath/, "")
 
-    Here's what the code does:
+  const headers = new Headers(request.headers)
+  headers.set("host", hostname)
+  // Remove cookies before forwarding to PostHog
+  headers.delete("cookie")
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(headers.get("authorization") ?? "")) {
+    headers.delete("authorization")
+  }
+  headers.delete("accept-encoding")
 
-    -   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
-    -   Sets the `host` header so PostHog can route the request correctly
-    -   Removes `accept-encoding` from the request and `content-encoding` from the response to avoid issues with compressed content
-    -   Uses `arrayBuffer()` to properly handle binary content like fonts or images
-    -   Exports both `loader` (for GET requests) and `action` (for POST/PUT/etc.) to handle all HTTP methods
+  const response = await fetch(newUrl, {
+    method: request.method,
+    headers,
+    body: request.body,
+    // @ts-ignore - duplex is required for streaming request bodies
+    duplex: 'half',
+  })
 
-    The `@ts-ignore` comment is needed because TypeScript's fetch types don't include the `duplex` option yet, but it's required for streaming request bodies in Node.js.
+  const responseHeaders = new Headers(response.headers)
+  responseHeaders.delete("content-encoding")
+  responseHeaders.delete("content-length")
 
-2.  2
+  const data = await response.arrayBuffer()
 
-    ## Update your PostHog SDK
+  return new Response(data, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: responseHeaders,
+  })
+}
 
-    In your application code, update your PostHog initialization:
+export const loader: LoaderFunction = async ({ request }) =>
+  posthogProxy(request)
 
-    ### US
+export const action: ActionFunction = async ({ request }) =>
+  posthogProxy(request)
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+### EU
 
-    ### EU
+```jsx
+import type { ActionFunction, LoaderFunction } from "@remix-run/node"
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+const API_HOST = "eu.i.posthog.com"
+const ASSET_HOST = "eu-assets.i.posthog.com"
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+const posthogProxy = async (request: Request) => {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+  const useAssetHost = pathname.startsWith("/yourpath/static/") || pathname.startsWith("/yourpath/array/")
+  const hostname = useAssetHost ? ASSET_HOST : API_HOST
 
-3.  3
+  const newUrl = new URL(url)
+  newUrl.protocol = "https"
+  newUrl.hostname = hostname
+  newUrl.port = "443"
+  newUrl.pathname = newUrl.pathname.replace(/^\/yourpath/, "")
 
-    ## Deploy your changes
+  const headers = new Headers(request.headers)
+  headers.set("host", hostname)
+  // Remove cookies before forwarding to PostHog
+  headers.delete("cookie")
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(headers.get("authorization") ?? "")) {
+    headers.delete("authorization")
+  }
+  headers.delete("accept-encoding")
 
-    Commit and push your changes. The resource route will be active once deployed.
+  const response = await fetch(newUrl, {
+    method: request.method,
+    headers,
+    body: request.body,
+    // @ts-ignore - duplex is required for streaming request bodies
+    duplex: 'half',
+  })
 
-    In development, restart your dev server after creating the route file.
+  const responseHeaders = new Headers(response.headers)
+  responseHeaders.delete("content-encoding")
+  responseHeaders.delete("content-length")
 
-4.  ## Verify your setup
+  const data = await response.arrayBuffer()
 
-    Checkpoint
+  return new Response(data, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: responseHeaders,
+  })
+}
 
-    Confirm events are flowing through your proxy:
+export const loader: LoaderFunction = async ({ request }) =>
+  posthogProxy(request)
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+export const action: ActionFunction = async ({ request }) =>
+  posthogProxy(request)
+```
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+Here's what the code does:
+
+-   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
+-   Sets the `host` header so PostHog can route the request correctly
+-   Removes `accept-encoding` from the request and `content-encoding` from the response to avoid issues with compressed content
+-   Uses `arrayBuffer()` to properly handle binary content like fonts or images
+-   Exports both `loader` (for GET requests) and `action` (for POST/PUT/etc.) to handle all HTTP methods
+
+The `@ts-ignore` comment is needed because TypeScript's fetch types don't include the `duplex` option yet, but it's required for streaming request bodies in Node.js.
+
+## Update your PostHog SDK
+
+In your application code, update your PostHog initialization:
+
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+
+## Deploy your changes
+
+Commit and push your changes. The resource route will be active once deployed.
+
+In development, restart your dev server after creating the route file.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

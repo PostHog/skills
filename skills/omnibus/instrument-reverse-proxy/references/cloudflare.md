@@ -52,279 +52,265 @@ Cloudflare offers two approaches for proxying. Choose based on your Cloudflare p
 
 This method uses Cloudflare's serverless platform to run code that proxies requests to PostHog.
 
-1.  1
+## Create a Cloudflare Worker
 
-    ## Create a Cloudflare Worker
+Open your Cloudflare dashboard and follow [Cloudflare's Workers guide](https://developers.cloudflare.com/workers/get-started/guide/) to create a new worker.
 
-    Open your Cloudflare dashboard and follow [Cloudflare's Workers guide](https://developers.cloudflare.com/workers/get-started/guide/) to create a new worker.
+Cloudflare Workers are serverless functions that run on Cloudflare's edge network. Your worker will intercept requests to your subdomain and forward them to PostHog with the correct headers.
 
-    Cloudflare Workers are serverless functions that run on Cloudflare's edge network. Your worker will intercept requests to your subdomain and forward them to PostHog with the correct headers.
+## Add the proxy code
 
-2.  2
+Replace the default worker code with this:
 
-    ## Add the proxy code
+### US
 
-    Replace the default worker code with this:
+```javascript
+const API_HOST = "us.i.posthog.com"
+const ASSET_HOST = "us-assets.i.posthog.com"
 
-    ### US
+async function handleRequest(request, ctx) {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+  const search = url.search
+  const pathWithParams = pathname + search
 
-    ```javascript
-    const API_HOST = "us.i.posthog.com"
-    const ASSET_HOST = "us-assets.i.posthog.com"
-    
-    async function handleRequest(request, ctx) {
-      const url = new URL(request.url)
-      const pathname = url.pathname
-      const search = url.search
-      const pathWithParams = pathname + search
-    
-      if (pathname.startsWith("/static/") || pathname.startsWith("/array/")) {
-        return retrieveAsset(request, pathWithParams, ctx)
-      } else {
-        return forwardRequest(request, pathWithParams)
-      }
-    }
-    
-    async function retrieveAsset(request, pathname, ctx) {
-      let response = await caches.default.match(request)
-      if (!response) {
-        response = await fetch(`https://${ASSET_HOST}${pathname}`)
-        ctx.waitUntil(caches.default.put(request, response.clone()))
-      }
-      return response
-    }
-    
-    async function forwardRequest(request, pathWithSearch) {
-      const ip = request.headers.get("CF-Connecting-IP") || ""
-      const originHeaders = new Headers(request.headers)
-      originHeaders.delete("cookie")
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(originHeaders.get("authorization") ?? "")) {
-        originHeaders.delete("authorization")
-      }
-      originHeaders.set("X-Forwarded-For", ip)
-    
-      const originRequest = new Request(`https://${API_HOST}${pathWithSearch}`, {
-        method: request.method,
-        headers: originHeaders,
-        body: request.method !== "GET" && request.method !== "HEAD" ? await request.arrayBuffer() : null,
-        redirect: request.redirect
-      })
-    
-      return await fetch(originRequest)
-    }
-    
-    export default {
-      async fetch(request, env, ctx) {
-        return handleRequest(request, ctx);
-      }
-    };
-    ```
+  if (pathname.startsWith("/static/") || pathname.startsWith("/array/")) {
+    return retrieveAsset(request, pathWithParams, ctx)
+  } else {
+    return forwardRequest(request, pathWithParams)
+  }
+}
 
-    ### EU
+async function retrieveAsset(request, pathname, ctx) {
+  let response = await caches.default.match(request)
+  if (!response) {
+    response = await fetch(`https://${ASSET_HOST}${pathname}`)
+    ctx.waitUntil(caches.default.put(request, response.clone()))
+  }
+  return response
+}
 
-    ```javascript
-    const API_HOST = "eu.i.posthog.com"
-    const ASSET_HOST = "eu-assets.i.posthog.com"
-    
-    async function handleRequest(request, ctx) {
-      const url = new URL(request.url)
-      const pathname = url.pathname
-      const search = url.search
-      const pathWithParams = pathname + search
-    
-      if (pathname.startsWith("/static/") || pathname.startsWith("/array/")) {
-        return retrieveAsset(request, pathWithParams, ctx)
-      } else {
-        return forwardRequest(request, pathWithParams)
-      }
-    }
-    
-    async function retrieveAsset(request, pathname, ctx) {
-      let response = await caches.default.match(request)
-      if (!response) {
-        response = await fetch(`https://${ASSET_HOST}${pathname}`)
-        ctx.waitUntil(caches.default.put(request, response.clone()))
-      }
-      return response
-    }
-    
-    async function forwardRequest(request, pathWithSearch) {
-      const ip = request.headers.get("CF-Connecting-IP") || ""
-      const originHeaders = new Headers(request.headers)
-      originHeaders.delete("cookie")
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(originHeaders.get("authorization") ?? "")) {
-        originHeaders.delete("authorization")
-      }
-      originHeaders.set("X-Forwarded-For", ip)
-    
-      const originRequest = new Request(`https://${API_HOST}${pathWithSearch}`, {
-        method: request.method,
-        headers: originHeaders,
-        body: request.method !== "GET" && request.method !== "HEAD" ? await request.arrayBuffer() : null,
-        redirect: request.redirect
-      })
-    
-      return await fetch(originRequest)
-    }
-    
-    export default {
-      async fetch(request, env, ctx) {
-        return handleRequest(request, ctx);
-      }
-    };
-    ```
+async function forwardRequest(request, pathWithSearch) {
+  const ip = request.headers.get("CF-Connecting-IP") || ""
+  const originHeaders = new Headers(request.headers)
+  originHeaders.delete("cookie")
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(originHeaders.get("authorization") ?? "")) {
+    originHeaders.delete("authorization")
+  }
+  originHeaders.set("X-Forwarded-For", ip)
 
-    This code does three things:
+  const originRequest = new Request(`https://${API_HOST}${pathWithSearch}`, {
+    method: request.method,
+    headers: originHeaders,
+    body: request.method !== "GET" && request.method !== "HEAD" ? await request.arrayBuffer() : null,
+    redirect: request.redirect
+  })
 
-    -   **Routes requests:** The `handleRequest` function checks if the request is for static assets (`/static/*`) or remote config (`/array/*`), routing them to PostHog's asset server. Everything else goes to the main API.
-    -   **Caches assets:** The `retrieveAsset` function caches PostHog's JavaScript SDK, remote config, and other static files in Cloudflare's cache. This improves performance and preserves correct `cache-control` headers that the asset server provides.
-    -   **Preserves user location:** The `forwardRequest` function captures the real user IP from Cloudflare's `CF-Connecting-IP` header and sets it as `X-Forwarded-For`. This ensures PostHog records accurate user locations instead of showing all users at Cloudflare's data center locations. For privacy, it also removes cookies and any `Authorization` header that isn't a `Bearer` token. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the worker forwards that header.
+  return await fetch(originRequest)
+}
 
-3.  3
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request, ctx);
+  }
+};
+```
 
-    ## Add a custom domain to your worker
+### EU
 
-    In the Cloudflare dashboard, follow [Cloudflare's custom domains guide](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) to add a subdomain like `e.yourdomain.com` to your worker.
+```javascript
+const API_HOST = "eu.i.posthog.com"
+const ASSET_HOST = "eu-assets.i.posthog.com"
 
-    Using your own domain instead of the default `*.workers.dev` domain makes the proxy less likely to be blocked. Ad blockers recognize and block `*.workers.dev` patterns.
+async function handleRequest(request, ctx) {
+  const url = new URL(request.url)
+  const pathname = url.pathname
+  const search = url.search
+  const pathWithParams = pathname + search
 
-    Avoid obvious terms like `tracking`, `analytics`, `posthog`, `telemetry`, or `ph` in your subdomain name. Use something unrelated to tracking or analytics instead.
+  if (pathname.startsWith("/static/") || pathname.startsWith("/array/")) {
+    return retrieveAsset(request, pathWithParams, ctx)
+  } else {
+    return forwardRequest(request, pathWithParams)
+  }
+}
 
-4.  4
+async function retrieveAsset(request, pathname, ctx) {
+  let response = await caches.default.match(request)
+  if (!response) {
+    response = await fetch(`https://${ASSET_HOST}${pathname}`)
+    ctx.waitUntil(caches.default.put(request, response.clone()))
+  }
+  return response
+}
 
-    ## Update your PostHog SDK
+async function forwardRequest(request, pathWithSearch) {
+  const ip = request.headers.get("CF-Connecting-IP") || ""
+  const originHeaders = new Headers(request.headers)
+  originHeaders.delete("cookie")
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(originHeaders.get("authorization") ?? "")) {
+    originHeaders.delete("authorization")
+  }
+  originHeaders.set("X-Forwarded-For", ip)
 
-    In your application code, update your PostHog initialization to use your worker's domain:
+  const originRequest = new Request(`https://${API_HOST}${pathWithSearch}`, {
+    method: request.method,
+    headers: originHeaders,
+    body: request.method !== "GET" && request.method !== "HEAD" ? await request.arrayBuffer() : null,
+    redirect: request.redirect
+  })
 
-    ### US
+  return await fetch(originRequest)
+}
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+export default {
+  async fetch(request, env, ctx) {
+    return handleRequest(request, ctx);
+  }
+};
+```
 
-    ### EU
+This code does three things:
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+-   **Routes requests:** The `handleRequest` function checks if the request is for static assets (`/static/*`) or remote config (`/array/*`), routing them to PostHog's asset server. Everything else goes to the main API.
+-   **Caches assets:** The `retrieveAsset` function caches PostHog's JavaScript SDK, remote config, and other static files in Cloudflare's cache. This improves performance and preserves correct `cache-control` headers that the asset server provides.
+-   **Preserves user location:** The `forwardRequest` function captures the real user IP from Cloudflare's `CF-Connecting-IP` header and sets it as `X-Forwarded-For`. This ensures PostHog records accurate user locations instead of showing all users at Cloudflare's data center locations. For privacy, it also removes cookies and any `Authorization` header that isn't a `Bearer` token. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the worker forwards that header.
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+## Add a custom domain to your worker
 
-    The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+In the Cloudflare dashboard, follow [Cloudflare's custom domains guide](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) to add a subdomain like `e.yourdomain.com` to your worker.
 
-5.  ## Verify your setup
+Using your own domain instead of the default `*.workers.dev` domain makes the proxy less likely to be blocked. Ad blockers recognize and block `*.workers.dev` patterns.
 
-    Checkpoint
+Avoid obvious terms like `tracking`, `analytics`, `posthog`, `telemetry`, or `ph` in your subdomain name. Use something unrelated to tracking or analytics instead.
 
-    Confirm events are flowing through your worker:
+## Update your PostHog SDK
 
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your worker subdomain (e.g., `e.yourdomain.com`)
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+In your application code, update your PostHog initialization to use your worker's domain:
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+Replace `e.yourdomain.com` with your actual subdomain.
+
+The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your worker:
+
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your worker subdomain (e.g., `e.yourdomain.com`)
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Option 2: DNS and Page Rules
 
 This method uses Cloudflare's DNS and Page Rules to route traffic without writing code. It requires a Cloudflare Enterprise plan.
 
-1.  1
+## Create a DNS CNAME record
 
-    ## Create a DNS CNAME record
+Open your Cloudflare dashboard and follow [Cloudflare's DNS records guide](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/) to create a CNAME record.
 
-    Open your Cloudflare dashboard and follow [Cloudflare's DNS records guide](https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/) to create a CNAME record.
+Configure the record:
 
-    Configure the record:
+-   **Name:** Your subdomain, like `e`
+-   **Target:** `us-proxy-direct.i.posthog.com` or `eu-proxy-direct.i.posthog.com` for EU region
+-   **Proxy status:** Proxied (configure by clicking the orange cloud icon)
 
-    -   **Name:** Your subdomain, like `e`
-    -   **Target:** `us-proxy-direct.i.posthog.com` or `eu-proxy-direct.i.posthog.com` for EU region
-    -   **Proxy status:** Proxied (configure by clicking the orange cloud icon)
+The CNAME points your subdomain to PostHog's proxy endpoint. The orange cloud means Cloudflare will proxy the traffic instead of just doing DNS resolution.
 
-    The CNAME points your subdomain to PostHog's proxy endpoint. The orange cloud means Cloudflare will proxy the traffic instead of just doing DNS resolution.
+Avoid obvious terms like `tracking`, `analytics`, `posthog`, `telemetry`, or `ph` in your subdomain. Use something unique to your app instead.
 
-    Avoid obvious terms like `tracking`, `analytics`, `posthog`, `telemetry`, or `ph` in your subdomain. Use something unique to your app instead.
+## Create Page Rules to rewrite the Host header
 
-2.  2
+In the Cloudflare dashboard, follow [Cloudflare's Page Rules guide](https://support.cloudflare.com/hc/en-us/articles/206652947) to create three rules. Page Rules are evaluated in order, so create them in this order:
 
-    ## Create Page Rules to rewrite the Host header
+**Rule 1: Static assets**
 
-    In the Cloudflare dashboard, follow [Cloudflare's Page Rules guide](https://support.cloudflare.com/hc/en-us/articles/206652947) to create three rules. Page Rules are evaluated in order, so create them in this order:
+-   **URL pattern:** `e.yourdomain.com/static/*`
+-   **Setting:** Host Header Override
+-   **Value:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
 
-    **Rule 1: Static assets**
+**Rule 2: Remote config**
 
-    -   **URL pattern:** `e.yourdomain.com/static/*`
-    -   **Setting:** Host Header Override
-    -   **Value:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
+-   **URL pattern:** `e.yourdomain.com/array/*`
+-   **Setting:** Host Header Override
+-   **Value:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
 
-    **Rule 2: Remote config**
+**Rule 3: Everything else**
 
-    -   **URL pattern:** `e.yourdomain.com/array/*`
-    -   **Setting:** Host Header Override
-    -   **Value:** `us-assets.i.posthog.com` or `eu-assets.i.posthog.com`
+-   **URL pattern:** `e.yourdomain.com/*`
+-   **Setting:** Host Header Override
+-   **Value:** `us-proxy-direct.i.posthog.com` or `eu-proxy-direct.i.posthog.com`
 
-    **Rule 3: Everything else**
+Replace `e.yourdomain.com` with your actual subdomain.
 
-    -   **URL pattern:** `e.yourdomain.com/*`
-    -   **Setting:** Host Header Override
-    -   **Value:** `us-proxy-direct.i.posthog.com` or `eu-proxy-direct.i.posthog.com`
+The Host Header Override tells PostHog which domain the request is for. Without this, PostHog rejects the request with a 403 error. The static and config rules must come before the catch-all rule so that `/static/*` and `/array/*` requests are routed to the assets origin, which returns proper cache-control headers for SDK configuration.
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+## Update your PostHog SDK
 
-    The Host Header Override tells PostHog which domain the request is for. Without this, PostHog rejects the request with a 403 error. The static and config rules must come before the catch-all rule so that `/static/*` and `/array/*` requests are routed to the assets origin, which returns proper cache-control headers for SDK configuration.
+In your application code, update your PostHog initialization to use your CNAME domain:
 
-3.  3
+### US
 
-    ## Update your PostHog SDK
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    In your application code, update your PostHog initialization to use your CNAME domain:
+### EU
 
-    ### US
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+Replace `e.yourdomain.com` with your actual subdomain.
 
-    ### EU
+The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+## Verify your setup
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+Checkpoint
 
-    The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+Confirm events are flowing through your DNS proxy:
 
-4.  ## Verify your setup
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    Checkpoint
-
-    Confirm events are flowing through your DNS proxy:
-
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

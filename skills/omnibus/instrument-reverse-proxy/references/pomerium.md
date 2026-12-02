@@ -59,216 +59,204 @@ Both options accomplish the same goal. Choose based on your Pomerium deployment:
 
 Pomerium Zero uses a web-based console for configuration. You'll create a policy and two routes.
 
-1.  1
+## Create a public access policy
 
-    ## Create a public access policy
+In the Pomerium Zero console, create a new policy with public access enabled. This allows unauthenticated requests to pass through, which is required for PostHog analytics to work for all visitors.
 
-    In the Pomerium Zero console, create a new policy with public access enabled. This allows unauthenticated requests to pass through, which is required for PostHog analytics to work for all visitors.
+Configure these settings:
 
-    Configure these settings:
+| Setting | Value |
+| --- | --- |
+| Name | `allow-all` or similar |
+| Policy Enforcement | Optional |
+| Public Access | Enabled in overrides section |
 
-    | Setting | Value |
-    | --- | --- |
-    | Name | `allow-all` or similar |
-    | Policy Enforcement | Optional |
-    | Public Access | Enabled in overrides section |
+See [Pomerium's policy documentation](https://www.pomerium.com/docs/capabilities/authorization) for detailed instructions.
 
-    See [Pomerium's policy documentation](https://www.pomerium.com/docs/capabilities/authorization) for detailed instructions.
+## Create the PostHog routes
 
-2.  2
+Create two routes in the Pomerium Zero console, both using the public access policy you created:
 
-    ## Create the PostHog routes
+| Route | From | To | Path prefix |
+| --- | --- | --- | --- |
+| PostHog | `https://e.yourdomain.com` | `https://us.i.posthog.com` | none |
+| PostHog Assets (static) | `https://e.yourdomain.com` | `https://us-assets.i.posthog.com` | `/static` |
+| PostHog Assets (array) | `https://e.yourdomain.com` | `https://us-assets.i.posthog.com` | `/array` |
 
-    Create two routes in the Pomerium Zero console, both using the public access policy you created:
+Replace `e.yourdomain.com` with your subdomain. Replace `us` with `eu` for EU region.
 
-    | Route | From | To | Path prefix |
-    | --- | --- | --- | --- |
-    | PostHog | `https://e.yourdomain.com` | `https://us.i.posthog.com` | none |
-    | PostHog Assets (static) | `https://e.yourdomain.com` | `https://us-assets.i.posthog.com` | `/static` |
-    | PostHog Assets (array) | `https://e.yourdomain.com` | `https://us-assets.i.posthog.com` | `/array` |
+The assets routes need the `/static` and `/array` prefixes so they only match requests for PostHog's JavaScript SDK, remote config, and other static files. All other requests go to the main route.
 
-    Replace `e.yourdomain.com` with your subdomain. Replace `us` with `eu` for EU region.
+See [Pomerium's routing documentation](https://www.pomerium.com/docs/capabilities/routing) for detailed instructions.
 
-    The assets routes need the `/static` and `/array` prefixes so they only match requests for PostHog's JavaScript SDK, remote config, and other static files. All other requests go to the main route.
+## Update your PostHog SDK
 
-    See [Pomerium's routing documentation](https://www.pomerium.com/docs/capabilities/routing) for detailed instructions.
+In your application code, update your PostHog initialization:
 
-3.  3
+### US
 
-    ## Update your PostHog SDK
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    In your application code, update your PostHog initialization:
+### EU
 
-    ### US
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+Replace `e.yourdomain.com` with your actual subdomain.
 
-    ### EU
+## Verify your setup
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+Checkpoint
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+Confirm events are flowing through your proxy:
 
-4.  ## Verify your setup
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Trigger an event in your app
+3.  Look for requests to your subdomain (e.g., `e.yourdomain.com`)
+4.  Verify the response status is `200 OK` and you're not prompted to authenticate
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Trigger an event in your app
-    3.  Look for requests to your subdomain (e.g., `e.yourdomain.com`)
-    4.  Verify the response status is `200 OK` and you're not prompted to authenticate
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Option 2: Pomerium Core
 
-1.  1
+## Add routes to your config
 
-    ## Add routes to your config
+Add these routes to your Pomerium `config.yaml`:
 
-    Add these routes to your Pomerium `config.yaml`:
+### US
 
-    ### US
+```yaml
+routes:
+  - from: https://e.yourdomain.com
+    to: https://us.i.posthog.com
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog"
 
-    ```yaml
-    routes:
-      - from: https://e.yourdomain.com
-        to: https://us.i.posthog.com
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog"
-    
-      - from: https://e.yourdomain.com
-        to: https://us-assets.i.posthog.com
-        prefix: "/static"
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog Assets (static)"
-    
-      - from: https://e.yourdomain.com
-        to: https://us-assets.i.posthog.com
-        prefix: "/array"
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog Assets (array)"
-    ```
+  - from: https://e.yourdomain.com
+    to: https://us-assets.i.posthog.com
+    prefix: "/static"
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog Assets (static)"
 
-    ### EU
+  - from: https://e.yourdomain.com
+    to: https://us-assets.i.posthog.com
+    prefix: "/array"
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog Assets (array)"
+```
 
-    ```yaml
-    routes:
-      - from: https://e.yourdomain.com
-        to: https://eu.i.posthog.com
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog"
-    
-      - from: https://e.yourdomain.com
-        to: https://eu-assets.i.posthog.com
-        prefix: "/static"
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog Assets (static)"
-    
-      - from: https://e.yourdomain.com
-        to: https://eu-assets.i.posthog.com
-        prefix: "/array"
-        policy:
-          - allow:
-              or:
-                - public: true
-        name: "PostHog Assets (array)"
-    ```
+### EU
 
-    Replace `e.yourdomain.com` with your subdomain.
+```yaml
+routes:
+  - from: https://e.yourdomain.com
+    to: https://eu.i.posthog.com
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog"
 
-    The `public: true` policy allows unauthenticated access. The `prefix` values ensure the assets routes only match static file and remote config requests.
+  - from: https://e.yourdomain.com
+    to: https://eu-assets.i.posthog.com
+    prefix: "/static"
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog Assets (static)"
 
-    See [Pomerium's routes documentation](https://www.pomerium.com/docs/reference/routes) for more configuration options.
+  - from: https://e.yourdomain.com
+    to: https://eu-assets.i.posthog.com
+    prefix: "/array"
+    policy:
+      - allow:
+          or:
+            - public: true
+    name: "PostHog Assets (array)"
+```
 
-2.  2
+Replace `e.yourdomain.com` with your subdomain.
 
-    ## Reload Pomerium
+The `public: true` policy allows unauthenticated access. The `prefix` values ensure the assets routes only match static file and remote config requests.
 
-    Apply the configuration changes:
+See [Pomerium's routes documentation](https://www.pomerium.com/docs/reference/routes) for more configuration options.
+
+## Reload Pomerium
+
+Apply the configuration changes:
+
+```bash
+pomerium-cli config check  # Validate your config
+systemctl reload pomerium  # Or your preferred restart method
+```
+
+## Update your PostHog SDK
+
+In your application code, update your PostHog initialization:
+
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+Replace `e.yourdomain.com` with your actual subdomain.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Test the proxy directly:
 
     ```bash
-    pomerium-cli config check  # Validate your config
-    systemctl reload pomerium  # Or your preferred restart method
+    curl -I https://e.yourdomain.com/flags?v=2
     ```
 
-3.  3
+    You should see a `200 OK` response without authentication prompts.
 
-    ## Update your PostHog SDK
+2.  Open your browser's developer tools and go to the **Network** tab
 
-    In your application code, update your PostHog initialization:
+3.  Trigger an event in your app
 
-    ### US
+4.  Look for requests to your subdomain
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-    Replace `e.yourdomain.com` with your actual subdomain.
-
-4.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Test the proxy directly:
-
-        ```bash
-        curl -I https://e.yourdomain.com/flags?v=2
-        ```
-
-        You should see a `200 OK` response without authentication prompts.
-
-    2.  Open your browser's developer tools and go to the **Network** tab
-
-    3.  Trigger an event in your app
-
-    4.  Look for requests to your subdomain
-
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

@@ -51,118 +51,108 @@ This guide requires a [Railway account](https://railway.app/) (free tier works).
 
 ## Setup
 
-1.  1
+## Deploy the template
 
-    ## Deploy the template
+Click the button below to deploy a pre-configured PostHog reverse proxy on Railway:
 
-    Click the button below to deploy a pre-configured PostHog reverse proxy on Railway:
+[![Deploy on Railway](https://railway.app/button.svg)](https://railway.app/template/posthog-proxy?referralCode=FQRCYT)
 
-    [![Deploy on Railway](https://railway.app/button.svg)](https://railway.app/template/posthog-proxy?referralCode=FQRCYT)
+This template deploys an nginx container configured to proxy requests to PostHog.
 
-    This template deploys an nginx container configured to proxy requests to PostHog.
+## Configure your region
 
-2.  2
+During deployment, Railway prompts you to set the `POSTHOG_CLOUD_REGION` environment variable:
 
-    ## Configure your region
+-   Set to `us` for US region
+-   Set to `eu` for EU region
 
-    During deployment, Railway prompts you to set the `POSTHOG_CLOUD_REGION` environment variable:
+This tells the proxy which PostHog servers to forward requests to. Make sure this matches your PostHog project's region.
 
-    -   Set to `us` for US region
-    -   Set to `eu` for EU region
+## Wait for deployment
 
-    This tells the proxy which PostHog servers to forward requests to. Make sure this matches your PostHog project's region.
+Railway automatically builds and deploys your proxy. This usually takes 1-2 minutes.
 
-3.  3
+Once deployed, Railway provides you with a domain like `your-project-name.up.railway.app`. You can find this in your project's **Settings** → **Networking** section.
 
-    ## Wait for deployment
+## Update your PostHog SDK
 
-    Railway automatically builds and deploys your proxy. This usually takes 1-2 minutes.
+In your application code, update your PostHog initialization to use your Railway domain:
 
-    Once deployed, Railway provides you with a domain like `your-project-name.up.railway.app`. You can find this in your project's **Settings** → **Networking** section.
+### US
 
-4.  4
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://your-project-name.up.railway.app',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ## Update your PostHog SDK
+### EU
 
-    In your application code, update your PostHog initialization to use your Railway domain:
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://your-project-name.up.railway.app',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ### US
+Replace `your-project-name.up.railway.app` with your actual Railway domain.
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://your-project-name.up.railway.app',
-      ui_host: 'https://us.posthog.com'
-    })
+## Add a custom domain
+
+Optional
+
+For better blocking resistance, use your own domain instead of Railway's default:
+
+1.  Go to your Railway project's **Settings** → **Networking**
+2.  Click **Add Domain**
+3.  Follow [Railway's custom domains guide](https://docs.railway.app/guides/public-networking#custom-domains) to configure DNS
+
+Then update your SDK to use your custom domain:
+
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Test the proxy directly:
+
+    ```bash
+    curl -I https://your-project-name.up.railway.app/flags?v=2
     ```
 
-    ### EU
+    You should see a `200 OK` response.
 
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://your-project-name.up.railway.app',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+2.  Open your browser's developer tools and go to the **Network** tab
 
-    Replace `your-project-name.up.railway.app` with your actual Railway domain.
+3.  Trigger an event in your app
 
-5.  5
+4.  Look for requests to your Railway domain
 
-    ## Add a custom domain
+5.  Verify the response status is `200 OK`
 
-    Optional
+6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    For better blocking resistance, use your own domain instead of Railway's default:
-
-    1.  Go to your Railway project's **Settings** → **Networking**
-    2.  Click **Add Domain**
-    3.  Follow [Railway's custom domains guide](https://docs.railway.app/guides/public-networking#custom-domains) to configure DNS
-
-    Then update your SDK to use your custom domain:
-
-    ### US
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
-
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-6.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Test the proxy directly:
-
-        ```bash
-        curl -I https://your-project-name.up.railway.app/flags?v=2
-        ```
-
-        You should see a `200 OK` response.
-
-    2.  Open your browser's developer tools and go to the **Network** tab
-
-    3.  Trigger an event in your app
-
-    4.  Look for requests to your Railway domain
-
-    5.  Verify the response status is `200 OK`
-
-    6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

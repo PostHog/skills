@@ -30,266 +30,254 @@ Skip the manual setup — run this in your project and the wizard installs the S
 
 ![](https://posthog.com/static/wizard-1-86ffa0845d4096a755eace96769d7d51.png)Let AI instrument your LLM calls for you
 
-1.  1
+## Install dependencies
 
-    ## Install dependencies
+Required
 
-    Required
+**Full working examples**
 
-    **Full working examples**
+See the complete [Node.js](https://github.com/PostHog/posthog-js/tree/main/examples/example-ai-gemini) and [Python](https://github.com/PostHog/posthog-python/tree/main/examples/example-ai-gemini) examples on GitHub.
 
-    See the complete [Node.js](https://github.com/PostHog/posthog-js/tree/main/examples/example-ai-gemini) and [Python](https://github.com/PostHog/posthog-python/tree/main/examples/example-ai-gemini) examples on GitHub.
+Install the PostHog SDK and the Google Gen AI SDK.
 
-    Install the PostHog SDK and the Google Gen AI SDK.
+### Python
 
-    ### Python
+```bash
+pip install posthog~=8.0 google-genai
+```
 
-    ```bash
-    pip install posthog~=8.0 google-genai
-    ```
+### Node
 
-    ### Node
+```bash
+npm install @posthog/ai@8 posthog-node@6 @google/genai
+```
 
-    ```bash
-    npm install @posthog/ai@8 posthog-node@6 @google/genai
-    ```
+### Go
 
-    ### Go
+```prose
+PostHog doesn't have a Go wrapper for this SDK yet. Use the [OpenTelemetry integration](https://posthog.com/docs/ai-observability/installation/opentelemetry) instead.
+```
 
-    ```prose
-    PostHog doesn't have a Go wrapper for this SDK yet. Use the [OpenTelemetry integration](https://posthog.com/docs/ai-observability/installation/opentelemetry) instead.
-    ```
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Create a PostHog client, then swap in PostHog's Google Gen AI wrapper.
 
-    Required
+### Python
 
-    Create a PostHog client, then swap in PostHog's Google Gen AI wrapper.
+```python
+from posthog import Posthog
+from posthog.ai.gemini import Client
+import time, uuid
+from google.genai import types
 
-    ### Python
+posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
 
-    ```python
-    from posthog import Posthog
-    from posthog.ai.gemini import Client
-    import time, uuid
-    from google.genai import types
-    
-    posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
-    
-    client = Client(
-        api_key="your_gemini_api_key",
-        posthog_client=posthog,
-    )
-    ```
+client = Client(
+    api_key="your_gemini_api_key",
+    posthog_client=posthog,
+)
+```
 
-    ### Node
+### Node
 
-    ```typescript
-    import { GoogleGenAI } from '@posthog/ai/gemini'
-    import { PostHog } from 'posthog-node'
-    
-    const posthog = new PostHog('<ph_project_token>', { host: 'https://us.i.posthog.com' })
-    
-    const client = new GoogleGenAI({
-      apiKey: 'your_gemini_api_key',
-      posthog,
-    })
-    ```
+```typescript
+import { GoogleGenAI } from '@posthog/ai/gemini'
+import { PostHog } from 'posthog-node'
 
-    To call Gemini through Vertex AI, pass your Google Cloud project and location instead of an API key. The Google Gen AI client then authenticates with your Google Cloud credentials.
+const posthog = new PostHog('<ph_project_token>', { host: 'https://us.i.posthog.com' })
 
-    ### Python
+const client = new GoogleGenAI({
+  apiKey: 'your_gemini_api_key',
+  posthog,
+})
+```
 
-    ```python
-    client = Client(
-        vertexai=True,
-        project="your_gcp_project_id",
-        location="us-central1",
-        posthog_client=posthog,
-    )
-    ```
+To call Gemini through Vertex AI, pass your Google Cloud project and location instead of an API key. The Google Gen AI client then authenticates with your Google Cloud credentials.
 
-    ### Node
+### Python
 
-    ```typescript
-    const client = new GoogleGenAI({
-      vertexai: true,
-      project: 'your_gcp_project_id',
-      location: 'us-central1',
-      posthog,
-    })
-    ```
+```python
+client = Client(
+    vertexai=True,
+    project="your_gcp_project_id",
+    location="us-central1",
+    posthog_client=posthog,
+)
+```
 
-3.  3
+### Node
 
-    ## Call Google Gen AI LLMs
+```typescript
+const client = new GoogleGenAI({
+  vertexai: true,
+  project: 'your_gcp_project_id',
+  location: 'us-central1',
+  posthog,
+})
+```
 
-    Required
+## Call Google Gen AI LLMs
 
-    When you use the wrapped client to call Gemini, PostHog automatically captures an `$ai_generation` event.
+Required
 
-    Audio output usage is captured separately from text output when Gemini reports the modality breakdown. Dedicated standard Gemini Developer API audio pricing is available for `gemini-2.5-pro-preview-tts` and `gemini-3.1-flash-tts-preview`. Other audio models, including newer TTS and Live models, need their own catalog rates or custom pricing; capturing their usage alone does not establish accurate audio pricing. Unlisted providers use the catalog's default estimate, rather than a verified provider-specific rate.
+When you use the wrapped client to call Gemini, PostHog automatically captures an `$ai_generation` event.
 
-    ### Python
+Audio output usage is captured separately from text output when Gemini reports the modality breakdown. Dedicated standard Gemini Developer API audio pricing is available for `gemini-2.5-pro-preview-tts` and `gemini-3.1-flash-tts-preview`. Other audio models, including newer TTS and Live models, need their own catalog rates or custom pricing; capturing their usage alone does not establish accurate audio pricing. Unlisted providers use the catalog's default estimate, rather than a verified provider-specific rate.
 
-    ```python
-    trace_id = str(uuid.uuid4())
-    
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=[{"role": "user", "parts": [{"text": "What's the weather in Paris?"}]}],
-        config=types.GenerateContentConfig(tools=tools),
-        posthog_distinct_id="user_123",
-        posthog_trace_id=trace_id,
-        posthog_properties={
+### Python
+
+```python
+trace_id = str(uuid.uuid4())
+
+response = client.models.generate_content(
+    model="gemini-2.5-flash",
+    contents=[{"role": "user", "parts": [{"text": "What's the weather in Paris?"}]}],
+    config=types.GenerateContentConfig(tools=tools),
+    posthog_distinct_id="user_123",
+    posthog_trace_id=trace_id,
+    posthog_properties={
+        "$ai_session_id": "conversation-abc",
+    },
+)
+```
+
+### Node
+
+```typescript
+const traceId = crypto.randomUUID()
+
+const response = await client.models.generateContent({
+  model: 'gemini-2.5-flash',
+  contents: "What's the weather in Paris?",
+  config: { tools },
+  posthogDistinctId: 'user_123',
+  posthogTraceId: traceId,
+  posthogProperties: {
+    $ai_session_id: 'conversation-abc',
+  },
+})
+```
+
+Calls that share a `posthog_trace_id` (`posthogTraceId` in Node) appear as one trace. If you omit it, the wrapper creates a new trace ID for each call, so each call appears as its own trace. To see a multi-step task as one trace, create one trace ID for the task and pass it to every call in that task.
+
+> **Note:** If you want to capture LLM events anonymously, omit `posthog_distinct_id` from the call. See our docs on [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events.md) to learn more.
+
+You can expect captured `$ai_generation` events to have the following properties:
+
+| Property | Description |
+| --- | --- |
+| `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
+| `$ai_latency` | The latency of the LLM call in seconds |
+| `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
+| `$ai_tools` | Tools and functions available to the LLM |
+| `$ai_input` | List of messages sent to the LLM |
+| `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
+| `$ai_output_choices` | List of response choices from the LLM |
+| `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
+| `$ai_total_cost_usd` | The total cost in USD (input + output) |
+| [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
+
+## Capture tool calls as spans
+
+Optional
+
+For standard responses, the posthog client captures it as a generation. For all tool calls, you must manually capture them as `$ai_span` events.
+
+### Python
+
+```python
+for call in response.function_calls or []:
+    start = time.time()
+    result = run_tool(call.name, call.args)
+
+    posthog.capture(
+        distinct_id="user_123",
+        event="$ai_span",
+        properties={
+            "$ai_trace_id": trace_id,
             "$ai_session_id": "conversation-abc",
+            "$ai_span_id": str(uuid.uuid4()),
+            "$ai_span_name": call.name,
+            "$ai_input_state": call.args,
+            "$ai_output_state": result,
+            "$ai_latency": time.time() - start,
         },
     )
-    ```
+```
 
-    ### Node
+### Node
 
-    ```typescript
-    const traceId = crypto.randomUUID()
-    
-    const response = await client.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: "What's the weather in Paris?",
-      config: { tools },
-      posthogDistinctId: 'user_123',
-      posthogTraceId: traceId,
-      posthogProperties: {
-        $ai_session_id: 'conversation-abc',
-      },
-    })
-    ```
+```typescript
+for (const call of response.functionCalls ?? []) {
+  const start = Date.now()
+  const result = await runTool(call.name, call.args)
 
-    Calls that share a `posthog_trace_id` (`posthogTraceId` in Node) appear as one trace. If you omit it, the wrapper creates a new trace ID for each call, so each call appears as its own trace. To see a multi-step task as one trace, create one trace ID for the task and pass it to every call in that task.
+  posthog.capture({
+    distinctId: 'user_123',
+    event: '$ai_span',
+    properties: {
+      $ai_trace_id: traceId,
+      $ai_session_id: 'conversation-abc',
+      $ai_span_id: crypto.randomUUID(),
+      $ai_span_name: call.name,
+      $ai_input_state: call.args,
+      $ai_output_state: result,
+      $ai_latency: (Date.now() - start) / 1000,
+    },
+  })
+}
+```
 
-    > **Note:** If you want to capture LLM events anonymously, omit `posthog_distinct_id` from the call. See our docs on [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events.md) to learn more.
+See [spans](https://posthog.com/docs/ai-observability/spans.md) for the full list of span properties.
 
-    You can expect captured `$ai_generation` events to have the following properties:
+## Capture embeddings
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
-    | `$ai_latency` | The latency of the LLM call in seconds |
-    | `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
-    | `$ai_tools` | Tools and functions available to the LLM |
-    | `$ai_input` | List of messages sent to the LLM |
-    | `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
-    | `$ai_output_choices` | List of response choices from the LLM |
-    | `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
-    | `$ai_total_cost_usd` | The total cost in USD (input + output) |
-    | [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
+Optional
 
-4.  4
+PostHog can also capture embedding generations as `$ai_embedding` events. The wrapped client captures these automatically when you use the `embed_content` API:
 
-    ## Capture tool calls as spans
+### Python
 
-    Optional
+```python
+response = client.models.embed_content(
+    model="gemini-embedding-001",
+    contents="The quick brown fox",
+)
+```
 
-    For standard responses, the posthog client captures it as a generation. For all tool calls, you must manually capture them as `$ai_span` events.
+### Node
 
-    ### Python
+```typescript
+const response = await client.models.embedContent({
+  model: 'gemini-embedding-001',
+  contents: 'The quick brown fox',
+})
+```
 
-    ```python
-    for call in response.function_calls or []:
-        start = time.time()
-        result = run_tool(call.name, call.args)
-    
-        posthog.capture(
-            distinct_id="user_123",
-            event="$ai_span",
-            properties={
-                "$ai_trace_id": trace_id,
-                "$ai_session_id": "conversation-abc",
-                "$ai_span_id": str(uuid.uuid4()),
-                "$ai_span_name": call.name,
-                "$ai_input_state": call.args,
-                "$ai_output_state": result,
-                "$ai_latency": time.time() - start,
-            },
-        )
-    ```
+## Verify traces and generations
 
-    ### Node
+Recommended
 
-    ```typescript
-    for (const call of response.functionCalls ?? []) {
-      const start = Date.now()
-      const result = await runTool(call.name, call.args)
-    
-      posthog.capture({
-        distinctId: 'user_123',
-        event: '$ai_span',
-        properties: {
-          $ai_trace_id: traceId,
-          $ai_session_id: 'conversation-abc',
-          $ai_span_id: crypto.randomUUID(),
-          $ai_span_name: call.name,
-          $ai_input_state: call.args,
-          $ai_output_state: result,
-          $ai_latency: (Date.now() - start) / 1000,
-        },
-      })
-    }
-    ```
+*Confirm LLM events are being sent to PostHog*
 
-    See [spans](https://posthog.com/docs/ai-observability/spans.md) for the full list of span properties.
+Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
 
-5.  5
+![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
 
-    ## Capture embeddings
+[Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
 
-    Optional
+## Next steps
 
-    PostHog can also capture embedding generations as `$ai_embedding` events. The wrapped client captures these automatically when you use the `embed_content` API:
+Recommended
 
-    ### Python
+Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
 
-    ```python
-    response = client.models.embed_content(
-        model="gemini-embedding-001",
-        contents="The quick brown fox",
-    )
-    ```
-
-    ### Node
-
-    ```typescript
-    const response = await client.models.embedContent({
-      model: 'gemini-embedding-001',
-      contents: 'The quick brown fox',
-    })
-    ```
-
-6.  ## Verify traces and generations
-
-    Recommended
-
-    *Confirm LLM events are being sent to PostHog*
-
-    Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
-
-    ![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
-
-    [Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
-
-7.  6
-
-    ## Next steps
-
-    Recommended
-
-    Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
-
-    | Resource | Description |
-    | --- | --- |
-    | [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
-    | [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
-    | [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
-    | [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
-    | [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |
+| Resource | Description |
+| --- | --- |
+| [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
+| [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
+| [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
+| [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
+| [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |

@@ -10,7 +10,7 @@ Canonical URL: https://posthog.com/docs/error-tracking/assigning-issues
 
 - [Assign issues](#assign-issues)
 - [Automatic issue assignment](#automatic-issue-assignment)
-- [Create external issues](#create-external-issues)
+- [Link external issues](#link-external-issues)
 
 Error tracking enables you to assign issues to specific PostHog [roles](https://app.posthog.com/settings/organization-roles) or teammates. This helps your team find relevant issues through **filtering**. You can also set up team-specific **alerting** to notify them when assigned issues are created or reopened.
 
@@ -76,9 +76,9 @@ Assignment rules can become disabled if an error occurs during ingestion. When a
 
 A common use case for automatic issue assignment is to alert assignees of new issues. Once the issues are automatically assigned, you can set up alerts to notify the assignee. See the [alerts](https://posthog.com/docs/error-tracking/alerts.md) guide for more information.
 
-## Create external issues
+## Link external issues
 
-You can create issues in external tracking systems like GitHub Issues, Linear, GitLab, or Jira. This links PostHog error tracking issues to your existing issue tracking workflows.
+You can create issues in external tracking systems like GitHub Issues, Linear, GitLab, or Jira, or link to ones that already exist. This connects PostHog error tracking issues to your existing issue tracking workflows.
 
 First, set up an [integration](https://posthog.com/docs/error-tracking/integrations.md) with your tracking system.
 
@@ -96,6 +96,6 @@ You can also create external references programmatically using the [PostHog API]
 
 ### Via MCP
 
-AI agents using the [PostHog MCP server](https://posthog.com/docs/model-context-protocol.md) can create external references with the `error-tracking-external-references-create` tool. See the [MCP debugging guide](https://posthog.com/docs/error-tracking/surfaces/mcp.md) for more.
+AI agents using the [PostHog MCP server](https://posthog.com/docs/model-context-protocol.md) can create new external issues with the `error-tracking-external-references-create` tool, or link existing issues and pull requests with the `error-tracking-external-references-link` tool. See the [MCP debugging guide](https://posthog.com/docs/error-tracking/surfaces/mcp.md) for more.
 
 > If you use another issue tracking system and would like to request it, [let us know in-app](https://app.posthog.com#panel=support%3Afeedback%3Aerror_tracking%3Alow%3Atrue).

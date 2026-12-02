@@ -27,184 +27,166 @@ Run this command in your project directory to add PostHog to your Ruby project. 
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the gem
 
-    ## Install the gem
+Required
 
-    Required
+Add the PostHog Ruby gem to your Gemfile:
 
-    Add the PostHog Ruby gem to your Gemfile:
+Gemfile
 
-    Gemfile
+```ruby
+gem "posthog-ruby", "~> 3.0"
+```
 
-    ```ruby
-    gem "posthog-ruby", "~> 3.0"
-    ```
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Initialize the PostHog client with your project token and host:
 
-    Required
+Ruby
 
-    Initialize the PostHog client with your project token and host:
+```ruby
+require 'posthog'
 
-    Ruby
+posthog = PostHog::Client.new({
+    api_key: "<ph_project_token>",
+    host: "https://us.i.posthog.com",
+    on_error: Proc.new { |status, msg| print msg }
+})
+```
 
-    ```ruby
-    require 'posthog'
-    
-    posthog = PostHog::Client.new({
-        api_key: "<ph_project_token>",
-        host: "https://us.i.posthog.com",
-        on_error: Proc.new { |status, msg| print msg }
-    })
-    ```
+## Send events
 
-3.  3
+Recommended
 
-    ## Send events
+Once installed, you can manually send events to test your integration:
 
-    Recommended
+Ruby
 
-    Once installed, you can manually send events to test your integration:
+```ruby
+posthog.capture({
+    distinct_id: 'user_123',
+    event: 'button_clicked',
+    properties: {
+        button_name: 'signup'
+    }
+})
+```
 
-    Ruby
+## Evaluate boolean feature flags
 
-    ```ruby
-    posthog.capture({
-        distinct_id: 'user_123',
-        event: 'button_clicked',
-        properties: {
-            button_name: 'signup'
-        }
-    })
-    ```
+Required
 
-4.  4
+Check if a feature flag is enabled:
 
-    ## Evaluate boolean feature flags
+```ruby
+is_my_flag_enabled = posthog.is_feature_enabled('flag-key', 'distinct_id_of_your_user')
+if is_my_flag_enabled
+    # Do something differently for this user
+    # Optional: fetch the payload
+    matched_flag_payload = posthog.get_feature_flag_payload('flag-key', 'distinct_id_of_your_user')
+end
+```
 
-    Required
+## Evaluate multivariate feature flags
 
-    Check if a feature flag is enabled:
+Optional
 
-    ```ruby
-    is_my_flag_enabled = posthog.is_feature_enabled('flag-key', 'distinct_id_of_your_user')
-    if is_my_flag_enabled
-        # Do something differently for this user
-        # Optional: fetch the payload
-        matched_flag_payload = posthog.get_feature_flag_payload('flag-key', 'distinct_id_of_your_user')
-    end
-    ```
+For multivariate flags, check which variant the user has been assigned:
 
-5.  5
+```ruby
+enabled_variant = posthog.get_feature_flag('flag-key', 'distinct_id_of_your_user')
+if enabled_variant == 'variant-key' # replace 'variant-key' with the key of your variant
+    # Do something differently for this user
+    # Optional: fetch the payload
+    matched_flag_payload = posthog.get_feature_flag_payload('flag-key', 'distinct_id_of_your_user')
+end
+```
 
-    ## Evaluate multivariate feature flags
+## Include feature flag information in events
 
-    Optional
+Required
 
-    For multivariate flags, check which variant the user has been assigned:
+If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
 
-    ```ruby
-    enabled_variant = posthog.get_feature_flag('flag-key', 'distinct_id_of_your_user')
-    if enabled_variant == 'variant-key' # replace 'variant-key' with the key of your variant
-        # Do something differently for this user
-        # Optional: fetch the payload
-        matched_flag_payload = posthog.get_feature_flag_payload('flag-key', 'distinct_id_of_your_user')
-    end
-    ```
+**Note:** This step is only required for events captured using our server-side SDKs or API.
 
-6.  6
+## Set send_feature_flags (recommended)
 
-    ## Include feature flag information in events
+Set `send_feature_flags` to `true` in your capture call:
 
-    Required
+Ruby
 
-    If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
+```ruby
+posthog.capture({
+    distinct_id: 'distinct_id_of_your_user',
+    event: 'event_name',
+    send_feature_flags: true,
+})
+```
 
-    **Note:** This step is only required for events captured using our server-side SDKs or API.
+## Include $feature property
 
-    ## Set send_feature_flags (recommended)
+Include the `$feature/feature_flag_name` property in your event properties:
 
-    Set `send_feature_flags` to `true` in your capture call:
+Ruby
 
-    Ruby
+```ruby
+posthog.capture({
+    distinct_id: 'distinct_id_of_your_user',
+    event: 'event_name',
+    properties: {
+        '$feature/feature-flag-key': 'variant-key', # replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
+    }
+})
+```
 
-    ```ruby
-    posthog.capture({
-        distinct_id: 'distinct_id_of_your_user',
-        event: 'event_name',
-        send_feature_flags: true,
-    })
-    ```
+## Override server properties
 
-    ## Include $feature property
+Optional
 
-    Include the `$feature/feature_flag_name` property in your event properties:
+Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
 
-    Ruby
-
-    ```ruby
-    posthog.capture({
-        distinct_id: 'distinct_id_of_your_user',
-        event: 'event_name',
-        properties: {
-            '$feature/feature-flag-key': 'variant-key', # replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
-        }
-    })
-    ```
-
-7.  7
-
-    ## Override server properties
-
-    Optional
-
-    Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
-
-    ```ruby
-    posthog.get_feature_flag(
-        'flag-key',
-        'distinct_id_of_the_user',
-        person_properties: {
-            'property_name': 'value'
+```ruby
+posthog.get_feature_flag(
+    'flag-key',
+    'distinct_id_of_the_user',
+    person_properties: {
+        'property_name': 'value'
+    },
+    groups: {
+        'your_group_type': 'your_group_id',
+        'another_group_type': 'your_group_id',
+    },
+    group_properties: {
+        'your_group_type': {
+            'group_property_name': 'value'
         },
-        groups: {
-            'your_group_type': 'your_group_id',
-            'another_group_type': 'your_group_id',
+        'another_group_type': {
+            'group_property_name': 'value'
         },
-        group_properties: {
-            'your_group_type': {
-                'group_property_name': 'value'
-            },
-            'another_group_type': {
-                'group_property_name': 'value'
-            },
-        },
-    )
-    ```
+    },
+)
+```
 
-8.  8
+## Running experiments
 
-    ## Running experiments
+Optional
 
-    Optional
+Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
 
-    Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
+## Next steps
 
-9.  9
+Recommended
 
-    ## Next steps
+Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
 
-    Recommended
-
-    Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
-
-    | Resource | Description |
-    | --- | --- |
-    | [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
-    | [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
-    | [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
-    | [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
-    | [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |
+| Resource | Description |
+| --- | --- |
+| [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
+| [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
+| [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
+| [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
+| [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |

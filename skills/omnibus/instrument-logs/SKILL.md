@@ -7,6 +7,7 @@ description: >-
   configured.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog log capture

@@ -19,121 +19,111 @@ Canonical URL: https://posthog.com/docs/logs/installation/nodejs
 
 > **Note:** If you use Pino or Winston, follow the [Pino](https://posthog.com/docs/logs/installation/pino.md) or [Winston](https://posthog.com/docs/logs/installation/winston.md) guide instead. It sends your existing logs without changes to your logger calls.
 
-1.  1
+## Install OpenTelemetry packages
 
-    ## Install OpenTelemetry packages
+Required
 
-    Required
+```bash
+npm install @opentelemetry/sdk-node @opentelemetry/exporter-logs-otlp-http @opentelemetry/api-logs @opentelemetry/resources @opentelemetry/sdk-logs
+```
 
-    ```bash
-    npm install @opentelemetry/sdk-node @opentelemetry/exporter-logs-otlp-http @opentelemetry/api-logs @opentelemetry/resources @opentelemetry/sdk-logs
-    ```
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
+You can find your project token in [Project Settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Configure the SDK
 
-    You can find your project token in [Project Settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to send logs to PostHog.
 
-    ## Configure the SDK
+```javascript
+import { NodeSDK } from '@opentelemetry/sdk-node';
+import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
+import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs';
+import { resourceFromAttributes } from '@opentelemetry/resources';
 
-    Required
+const sdk = new NodeSDK({
+  resource: resourceFromAttributes({
+    'service.name': 'my-node-service',
+  }),
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({
+      exporter: new OTLPLogExporter({
+        url: 'https://us.i.posthog.com/i/v1/logs',
+        headers: {
+          'Authorization': 'Bearer <ph_project_token>'
+        }
+      })
+    })
+  ]
+});
 
-    Set up the OpenTelemetry SDK to send logs to PostHog.
+sdk.start();
+```
 
-    ```javascript
-    import { NodeSDK } from '@opentelemetry/sdk-node';
-    import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
-    import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs';
-    import { resourceFromAttributes } from '@opentelemetry/resources';
-    
-    const sdk = new NodeSDK({
-      resource: resourceFromAttributes({
-        'service.name': 'my-node-service',
-      }),
-      logRecordProcessors: [
-        new BatchLogRecordProcessor({
-          exporter: new OTLPLogExporter({
-            url: 'https://us.i.posthog.com/i/v1/logs',
-            headers: {
-              'Authorization': 'Bearer <ph_project_token>'
-            }
-          })
-        })
-      ]
-    });
-    
-    sdk.start();
-    ```
+Alternatively, you can pass the API key as a query parameter:
 
-    Alternatively, you can pass the API key as a query parameter:
+```javascript
+const sdk = new NodeSDK({
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({
+      exporter: new OTLPLogExporter({
+        url: 'https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>'
+      })
+    })
+  ]
+});
+```
 
-    ```javascript
-    const sdk = new NodeSDK({
-      logRecordProcessors: [
-        new BatchLogRecordProcessor({
-          exporter: new OTLPLogExporter({
-            url: 'https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>'
-          })
-        })
-      ]
-    });
-    ```
+## Use OpenTelemetry logging
 
-4.  4
+Required
 
-    ## Use OpenTelemetry logging
+Now you can start logging with OpenTelemetry:
 
-    Required
+```javascript
+import { logs } from '@opentelemetry/api-logs';
 
-    Now you can start logging with OpenTelemetry:
+const logger = logs.getLogger('my-app');
 
-    ```javascript
-    import { logs } from '@opentelemetry/api-logs';
-    
-    const logger = logs.getLogger('my-app');
-    
-    // Log with different levels and attributes
-    logger.emit({ severityText: 'trace', body: 'log data', attributes: {'my_attribute': 'stringValue'} });
-    logger.emit({ severityText: 'warn', body: 'log data', attributes: {'warning_count': 3} });
-    logger.emit({ severityText: 'error', body: 'log data', attributes: {'json_attribute': [1,2,3]} });
-    ```
+// Log with different levels and attributes
+logger.emit({ severityText: 'trace', body: 'log data', attributes: {'my_attribute': 'stringValue'} });
+logger.emit({ severityText: 'warn', body: 'log data', attributes: {'warning_count': 3} });
+logger.emit({ severityText: 'error', body: 'log data', attributes: {'json_attribute': [1,2,3]} });
+```
 
-5.  5
+## Test your setup
 
-    ## Test your setup
+Recommended
 
-    Recommended
+Once everything is configured, test that logs are flowing into PostHog:
 
-    Once everything is configured, test that logs are flowing into PostHog:
+1.  Send a test log from your application
+2.  Check the PostHog Logs interface for your log entries
+3.  Verify the logs appear in your project
 
-    1.  Send a test log from your application
-    2.  Check the PostHog Logs interface for your log entries
-    3.  Verify the logs appear in your project
+[View your logs in PostHog](https://app.posthog.com/logs)
 
-    [View your logs in PostHog](https://app.posthog.com/logs)
+## Next steps
 
-7.  ## Next steps
+Checkpoint
 
-    Checkpoint
+*What you can do with your logs*
 
-    *What you can do with your logs*
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
-
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

@@ -32,15 +32,15 @@ pnpm install
 
 ### 2. Configure Environment Variables
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` in the root directory and set your project token:
 
 ```bash
-VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=
 VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings).
-If the project token is not set, the app skips PostHog initialization and logs a warning in development.
+If the project token is not set, the app skips PostHog initialization and logs an error in development.
 
 ### 3. Run the Development Server
 
@@ -64,7 +64,7 @@ src/
 │   ├── Root.tsx             # Root route component
 │   ├── Home.tsx             # Home/Login page
 │   ├── Burrito.tsx          # Demo feature page with event tracking
-│   └── Profile.tsx          # User profile with error tracking demo
+│   └── Profile.tsx          # User profile page
 ├── main.tsx                 # App entry point with PostHog initialization
 └── globals.css              # Global styles
 ```
@@ -74,10 +74,12 @@ src/
 ### Client-side initialization (main.tsx)
 
 ```typescript
-import posthog from "posthog-js"
-import { PostHogProvider } from "@posthog/react"
+import posthog from 'posthog-js';
+import { PostHogErrorBoundary, PostHogProvider } from '@posthog/react';
 
-const posthogToken = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN;
+// Read the project token without a fallback value. When it is missing, leave the client uninitialized()
+// and PostHogProvider rather than initializing the SDK with a placeholder key.
+const posthogToken = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
 
 if (posthogToken) {
   posthog.init(posthogToken, {
@@ -86,43 +88,51 @@ if (posthogToken) {
   });
 }
 
-<PostHogProvider client={posthog}>
-  <RouterProvider router={router} />
-</PostHogProvider>
+{posthogToken ? (
+  <PostHogProvider client={posthog}>
+    <PostHogErrorBoundary>{app}</PostHogErrorBoundary>
+  </PostHogProvider>
+) : (
+  app
+)}
 ```
 
-### User identification (AuthContext.tsx)
+### User identification (AuthContext.tsx, Header.tsx)
 
-The user is identified when the user logs in on the **client-side**.
+Users are identified on the client-side with a stable UUID (`localUser.id`) on login and when restoring a persisted session from `localStorage` on reload. `username` is sent only as a person property, never as `distinctId` or in `capture()` event properties.
 
 ```typescript
-posthog.identify(username);
-posthog.capture('user_logged_in');
+posthog?.identify(localUser.id, { username: localUser.username });
+posthog?.capture('user_logged_in', { is_new_user: isNewUser });
 ```
 
-The session and distinct ID can be passed to the backend by including the `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers.
+On logout from an active session, capture `user_logged_out` before calling `reset()`:
 
-You should use these headers in the backend to identify events. 
+```typescript
+if (user) {
+  posthog?.capture('user_logged_out');
+  posthog?.reset();
+}
+```
 
-**Important**: Identify the user once on the client-side to consolidate the new user ID and the automatically generated anonymous ID. Don't identify again on the server-side.
+The session and distinct ID can be passed to a backend by including the `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers. Do not identify users on the server-side.
 
 ### Event tracking (Burrito.tsx)
 
 ```typescript
 posthog?.capture('burrito_considered', {
   total_considerations: updatedUser.burritoConsiderations,
-  username: user.username,
 });
 ```
 
 ### Error tracking (PostHogErrorBoundary)
 
-The app is wrapped with `PostHogErrorBoundary` from `@posthog/react` in `main.tsx` to automatically capture unhandled React errors:
+When a project token is configured, the app is wrapped with `PostHogErrorBoundary` from `@posthog/react` in `main.tsx` to capture unhandled React errors:
 
 ```typescript
 <PostHogProvider client={posthog}>
   <PostHogErrorBoundary>
-    {/* app content */}
+    {app}
   </PostHogErrorBoundary>
 </PostHogProvider>
 ```
@@ -150,7 +160,7 @@ Once the proxy is live, set `VITE_PUBLIC_POSTHOG_HOST` to the proxy URL, for exa
 ## .env.example
 
 ```example
-VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=
 VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 PROJECT_ID=
 
@@ -234,7 +244,11 @@ export default function Header() {
   const posthog = usePostHog();
 
   const handleLogout = () => {
-    posthog?.reset();
+    // Only capture logout and reset PostHog when logging out of an authenticated session.
+    if (user) {
+      posthog?.capture('user_logged_out');
+      posthog?.reset();
+    }
     logout();
   };
 
@@ -276,9 +290,10 @@ export default function Header() {
 
 ```tsx
 import { usePostHog } from '@posthog/react';
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 
-interface User {
+export interface User {
+  id: string;
   username: string;
   burritoConsiderations: number;
 }
@@ -292,56 +307,116 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const users: Map<string, User> = new Map();
+const CURRENT_USER_KEY = 'currentUser';
+const DEMO_USERS_KEY = 'demoUsers';
+
+function isValidStoredUser(value: unknown): value is User {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'string' &&
+    candidate.id.trim().length > 0 &&
+    typeof candidate.username === 'string' &&
+    candidate.username.trim().length > 0 &&
+    typeof candidate.burritoConsiderations === 'number'
+  );
+}
+
+function readDemoUsers(): Record<string, User> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DEMO_USERS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, User>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDemoUser(user: User): void {
+  if (typeof window === 'undefined') return;
+  const users = readDemoUsers();
+  users[user.username] = user;
+  window.localStorage.setItem(DEMO_USERS_KEY, JSON.stringify(users));
+}
+
+function readCurrentUser(): User | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(CURRENT_USER_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isValidStoredUser(parsed)) return null;
+    return {
+      id: parsed.id.trim(),
+      username: parsed.username.trim(),
+      burritoConsiderations: parsed.burritoConsiderations,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const posthog = usePostHog();
-  const [user, setUser] = useState<User | null>(() => {
-    if (typeof window === 'undefined') return null;
+  const [user, setUser] = useState<User | null>(() => readCurrentUser());
+  const initialUserRef = useRef(user);
 
-    const storedUsername = localStorage.getItem('currentUser');
-    if (storedUsername) {
-      const existingUser = users.get(storedUsername);
-      if (existingUser) {
-        return existingUser;
-      }
+  useEffect(() => {
+    const restoredUser = initialUserRef.current;
+    // Re-identify with the stored stable user ID when restoring an authenticated session.
+    // Skip identify when no stored session exists rather than using a fallback ID.
+    if (restoredUser) {
+      posthog?.identify(restoredUser.id, { username: restoredUser.username });
     }
-    return null;
-  });
+  }, [posthog]);
 
   const login = async (username: string, password: string): Promise<boolean> => {
-    // Client-side only fake auth - no server calls
-    if (!username || !password) {
+    // Trim username and reject blank credentials so we never identify or capture with an empty ID.
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername || !password) {
       return false;
     }
 
-    let localUser = users.get(username);
-    if (!localUser) {
-      localUser = { 
-        username, 
-        burritoConsiderations: 0 
-      };
-      users.set(username, localUser);
-    }
+    const demoUsers = readDemoUsers();
+    const existingUser = demoUsers[trimmedUsername];
+    const isNewUser = !isValidStoredUser(existingUser);
 
+    const localUser: User = isNewUser
+      ? {
+          id: crypto.randomUUID(),
+          username: trimmedUsername,
+          burritoConsiderations: 0,
+        }
+      : {
+          id: existingUser.id.trim(),
+          username: trimmedUsername,
+          burritoConsiderations: existingUser.burritoConsiderations,
+        };
+
+    saveDemoUser(localUser);
+    window.localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(localUser));
     setUser(localUser);
-    localStorage.setItem('currentUser', username);
-    
-    // Identifying the user once on login/sign up is enough.
-    posthog.identify(username);
-    posthog.capture('user_logged_in');
-    
+
+    // Identify on login as well as on session restore using the stable UUID primary key,
+    // sending username only as a person property.
+    posthog?.identify(localUser.id, { username: localUser.username });
+    // Keep PII such as username out of event properties.
+    posthog?.capture('user_logged_in', { is_new_user: isNewUser });
+
     return true;
   };
 
   const logout = () => {
     setUser(null);
-    localStorage.removeItem('currentUser');
+    window.localStorage.removeItem(CURRENT_USER_KEY);
   };
 
   const setUserState = (newUser: User) => {
     setUser(newUser);
-    users.set(newUser.username, newUser);
+    saveDemoUser(newUser);
+    window.localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(newUser));
   };
 
   return (
@@ -351,6 +426,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {
@@ -359,7 +435,6 @@ export function useAuth() {
   return context;
 }
 
-
 ```
 
 ---
@@ -367,20 +442,22 @@ export function useAuth() {
 ## src/main.tsx
 
 ```tsx
-import './globals.css'
+import './globals.css';
 
-import { StrictMode } from "react";
-import ReactDOM from "react-dom/client";
-import { BrowserRouter, Routes, Route } from "react-router";
+import { StrictMode } from 'react';
+import ReactDOM from 'react-dom/client';
+import { BrowserRouter, Routes, Route } from 'react-router';
 import Root from './routes/Root';
 import Home from './routes/Home';
 import Burrito from './routes/Burrito';
 import Profile from './routes/Profile';
 
 import posthog from 'posthog-js';
-import { PostHogErrorBoundary, PostHogProvider } from '@posthog/react'
+import { PostHogErrorBoundary, PostHogProvider } from '@posthog/react';
 
-const posthogToken = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN;
+// Read the project token without a fallback value. When it is missing, leave the client uninitialized()
+// and PostHogProvider rather than initializing the SDK with a placeholder key.
+const posthogToken = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
 
 if (posthogToken) {
   posthog.init(posthogToken, {
@@ -388,30 +465,35 @@ if (posthogToken) {
     defaults: '2026-08-30',
   });
 } else if (import.meta.env.DEV) {
-  console.warn('VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog initialization.');
+  console.error('VITE_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is configured');
 }
 
-const root = document.getElementById("root");
-if (!root) throw new Error("Root element not found");
+const root = document.getElementById('root');
+if (!root) throw new Error('Root element not found');
+
+const app = (
+  <BrowserRouter>
+    <Routes>
+      <Route path="/" element={<Root />}>
+        <Route index element={<Home />} />
+        <Route path="burrito" element={<Burrito />} />
+        <Route path="profile" element={<Profile />} />
+      </Route>
+    </Routes>
+  </BrowserRouter>
+);
 
 ReactDOM.createRoot(root).render(
   <StrictMode>
-    <PostHogProvider client={posthog}>
-    <PostHogErrorBoundary>
-    <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<Root />}>
-          <Route index element={<Home />} />
-          <Route path="burrito" element={<Burrito />} />
-          <Route path="profile" element={<Profile />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-      </PostHogErrorBoundary> 
-    </PostHogProvider>
+    {posthogToken ? (
+      <PostHogProvider client={posthog}>
+        <PostHogErrorBoundary>{app}</PostHogErrorBoundary>
+      </PostHogProvider>
+    ) : (
+      app
+    )}
   </StrictMode>,
 );
-
 
 ```
 
@@ -422,11 +504,13 @@ ReactDOM.createRoot(root).render(
 ```tsx
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
+import { usePostHog } from '@posthog/react';
 import { useAuth } from '../contexts/AuthContext';
 
 export default function BurritoPage() {
   const { user, setUser } = useAuth();
   const navigate = useNavigate();
+  const posthog = usePostHog();
   const [hasConsidered, setHasConsidered] = useState(false);
 
   useEffect(() => {
@@ -440,7 +524,7 @@ export default function BurritoPage() {
   }
 
   const handleConsideration = () => {
-    // Client-side only - no server calls
+    // Update the client-side consideration count without server calls.
     const updatedUser = {
       ...user,
       burritoConsiderations: user.burritoConsiderations + 1
@@ -448,6 +532,11 @@ export default function BurritoPage() {
     setUser(updatedUser);
     setHasConsidered(true);
     setTimeout(() => setHasConsidered(false), 2000);
+
+    // Capture burrito consideration event without PII such as username in event properties.
+    posthog?.capture('burrito_considered', {
+      total_considerations: updatedUser.burritoConsiderations,
+    });
   };
 
   return (
@@ -478,7 +567,6 @@ export default function BurritoPage() {
   );
 }
 
-
 ```
 
 ---
@@ -499,7 +587,14 @@ export default function Home() {
     e.preventDefault();
     setError('');
 
-    const success = await login(username, password);
+    // Trim username before login so blank input never triggers user identification or events.
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername || !password) {
+      setError('Please provide both username and password');
+      return;
+    }
+
+    const success = await login(trimmedUsername, password);
     if (success) {
       setUsername('');
       setPassword('');

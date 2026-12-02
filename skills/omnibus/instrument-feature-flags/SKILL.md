@@ -6,6 +6,7 @@ description: >-
   Also handles initial PostHog SDK setup if not yet installed.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog feature flags

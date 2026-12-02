@@ -57,109 +57,103 @@ This guide works with any Next.js project using the app router or pages router.
 
 ## Setup
 
-1.  1
+## Add rewrites to next.config.js
 
-    ## Add rewrites to next.config.js
+Add a `rewrites()` function and the `skipTrailingSlashRedirect` option to your `next.config.js`:
 
-    Add a `rewrites()` function and the `skipTrailingSlashRedirect` option to your `next.config.js`:
-
-    ```javascript
-    // next.config.js
-    const nextConfig = {
-      async rewrites() {
-        return [
-          {
-            source: '/yourpath/static/:path*',
-            destination: 'https://us-assets.i.posthog.com/static/:path*',
-          },
-          {
-            source: '/yourpath/array/:path*',
-            destination: 'https://us-assets.i.posthog.com/array/:path*',
-          },
-          {
-            source: '/yourpath/:path*',
-            destination: 'https://us.i.posthog.com/:path*',
-          },
-        ]
+```javascript
+// next.config.js
+const nextConfig = {
+  async rewrites() {
+    return [
+      {
+        source: '/yourpath/static/:path*',
+        destination: 'https://us-assets.i.posthog.com/static/:path*',
       },
-      skipTrailingSlashRedirect: true,
-    }
-    
-    module.exports = nextConfig
-    ```
+      {
+        source: '/yourpath/array/:path*',
+        destination: 'https://us-assets.i.posthog.com/array/:path*',
+      },
+      {
+        source: '/yourpath/:path*',
+        destination: 'https://us.i.posthog.com/:path*',
+      },
+    ]
+  },
+  skipTrailingSlashRedirect: true,
+}
 
-    Replace `us` with `eu` for EU region.
+module.exports = nextConfig
+```
 
-    Here's what each part does:
+Replace `us` with `eu` for EU region.
 
-    -   The first rewrite routes static asset requests to PostHog's asset server. This serves the JavaScript SDK and other static files.
-    -   The second rewrite routes remote config requests (`/array/{token}/config.js`) to the asset server. The asset server returns proper `cache-control` headers for these responses, while the main API server strips them.
-    -   The third rewrite routes all other requests to PostHog's main API. This handles event capture, Feature flags, and session recordings.
-    -   `skipTrailingSlashRedirect` stops Next.js from redirecting URLs that end with a slash. PostHog API paths end with a slash, such as `/e/` and `/flags/`. Without this setting, Next.js answers each of these requests with a `308` redirect. Browsers follow it, so events still arrive, but each request takes an extra round trip.
+Here's what each part does:
 
-    The static and array rewrites must come before the catch-all. Next.js evaluates rewrites in order, so if the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` before the specific rules.
+-   The first rewrite routes static asset requests to PostHog's asset server. This serves the JavaScript SDK and other static files.
+-   The second rewrite routes remote config requests (`/array/{token}/config.js`) to the asset server. The asset server returns proper `cache-control` headers for these responses, while the main API server strips them.
+-   The third rewrite routes all other requests to PostHog's main API. This handles event capture, Feature flags, and session recordings.
+-   `skipTrailingSlashRedirect` stops Next.js from redirecting URLs that end with a slash. PostHog API paths end with a slash, such as `/e/` and `/flags/`. Without this setting, Next.js answers each of these requests with a `308` redirect. Browsers follow it, so events still arrive, but each request takes an extra round trip.
 
-    See [Next.js rewrites documentation](https://nextjs.org/docs/app/api-reference/next-config-js/rewrites) for more details.
+The static and array rewrites must come before the catch-all. Next.js evaluates rewrites in order, so if the catch-all rule came first, it would match `/yourpath/static/*` and `/yourpath/array/*` before the specific rules.
 
-    **Using middleware? Exclude your proxy path**
+See [Next.js rewrites documentation](https://nextjs.org/docs/app/api-reference/next-config-js/rewrites) for more details.
 
-    If your app already has a `middleware.ts` (or `proxy.ts` in Next.js 16) – common with [next-intl](https://next-intl.dev), [NextAuth](https://authjs.dev), or your own logic – its `matcher` can grab the proxy path before the rewrite runs and break ingestion.
+**Using middleware? Exclude your proxy path**
 
-    A catch-all matcher matches the capture endpoints (`/yourpath/e`, `/yourpath/flags`, `/yourpath/s`) and rewrites or redirects them, so events, feature flags, and recordings never reach PostHog. The static assets at `/yourpath/static/*.js` have a file extension, so a matcher like next-intl's default `'/((?!api|_next|_vercel|.*\\..*).*)'` skips them and they still load, which makes PostHog look connected even though nothing is sending.
+If your app already has a `middleware.ts` (or `proxy.ts` in Next.js 16) – common with [next-intl](https://next-intl.dev), [NextAuth](https://authjs.dev), or your own logic – its `matcher` can grab the proxy path before the rewrite runs and break ingestion.
 
-    Add your proxy path to the matcher's negative lookahead:
+A catch-all matcher matches the capture endpoints (`/yourpath/e`, `/yourpath/flags`, `/yourpath/s`) and rewrites or redirects them, so events, feature flags, and recordings never reach PostHog. The static assets at `/yourpath/static/*.js` have a file extension, so a matcher like next-intl's default `'/((?!api|_next|_vercel|.*\\..*).*)'` skips them and they still load, which makes PostHog look connected even though nothing is sending.
 
-    ```javascript
-    export const config = {
-      matcher: ['/((?!api|yourpath|_next|_vercel|.*\\..*).*)'],
-    }
-    ```
+Add your proxy path to the matcher's negative lookahead:
 
-2.  2
+```javascript
+export const config = {
+  matcher: ['/((?!api|yourpath|_next|_vercel|.*\\..*).*)'],
+}
+```
 
-    ## Update your PostHog SDK
+## Update your PostHog SDK
 
-    In your application code, update your PostHog initialization to use your proxy path:
+In your application code, update your PostHog initialization to use your proxy path:
 
-    ### US
+### US
 
-    ```javascript
-    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+```javascript
+posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ### EU
+### EU
 
-    ```javascript
-    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+```javascript
+posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
 
-3.  3
+## Deploy your changes
 
-    ## Deploy your changes
+Commit and push your changes. Restart your dev server if testing locally, as Next.js doesn't hot-reload config changes.
 
-    Commit and push your changes. Restart your dev server if testing locally, as Next.js doesn't hot-reload config changes.
+## Verify your setup
 
-4.  ## Verify your setup
+Checkpoint
 
-    Checkpoint
+Confirm events are flowing through your proxy:
 
-    Confirm events are flowing through your proxy:
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 **Cookies being forwarded to PostHog**
 

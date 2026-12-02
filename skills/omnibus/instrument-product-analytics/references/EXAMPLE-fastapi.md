@@ -15,10 +15,11 @@ A FastAPI application demonstrating PostHog integration for analytics, feature f
 
 - User registration and authentication with cookie-based sessions
 - SQLite database persistence with SQLAlchemy
-- User identification and property tracking
-- Custom event tracking
+- Instance-based `Posthog` client with `PosthogASGIMiddleware`
+- User identification via request context and person properties via `set()`
+- Custom event tracking without PII in event properties
 - Feature flags with payload support
-- Error tracking with manual exception capture
+- Automatic and manual error tracking
 
 ## Quick Start
 
@@ -33,10 +34,10 @@ A FastAPI application demonstrating PostHog integration for analytics, feature f
    pip install -r requirements.txt
    ```
 
-3. Copy the environment file and configure:
+3. Copy the environment file and configure your project token:
    ```bash
    cp .env.example .env
-   # Edit .env with your PostHog project key
+   # Edit .env and set POSTHOG_PROJECT_TOKEN
    ```
 
 4. Run the application:
@@ -50,66 +51,95 @@ A FastAPI application demonstrating PostHog integration for analytics, feature f
 
 ## PostHog Integration Points
 
-### User Registration
-New users are identified and tracked on signup using the context-based API:
+### App Initialization (`app/main.py`)
+
+`Posthog` is constructed at app build time only when `POSTHOG_PROJECT_TOKEN` is configured, registered with `PosthogASGIMiddleware` and `atexit.register(posthog_client.shutdown)`, and flushed during lifespan shutdown:
+
 ```python
-with new_context():
-    identify_context(user.email)
-    tag('email', user.email)
-    tag('is_staff', user.is_staff)
-    capture('user_signed_up', properties={'signup_method': 'form'})
+import atexit
+from posthog import Posthog
+from posthog.integrations.asgi import PosthogASGIMiddleware
+
+_posthog_token = (settings.posthog_project_token or "").strip()
+if not settings.posthog_disabled and _posthog_token:
+    posthog_client = Posthog(
+        _posthog_token,
+        host=settings.posthog_host,
+        enable_exception_autocapture=True,
+        debug=settings.debug,
+    )
+    atexit.register(posthog_client.shutdown)
+else:
+    posthog_client = None
+
+if posthog_client is not None:
+    app.add_middleware(PosthogASGIMiddleware, client=posthog_client)
 ```
 
-### User Identification
-Users are identified on login with their properties:
+### User Registration and Login (`app/routers/main.py`)
+
+Users are identified by their stable numeric primary key, and PII such as email stays in person properties via `set()`:
+
 ```python
-with new_context():
-    identify_context(user.email)
-    tag('email', user.email)
-    tag('is_staff', user.is_staff)
-    capture('user_logged_in', properties={'login_method': 'password'})
+if posthog_client:
+    user_id = str(user.id)
+    with new_context(client=posthog_client):
+        identify_context(user_id)
+        posthog_client.set(
+            distinct_id=user_id,
+            properties={"email": user.email, "is_staff": user.is_staff},
+        )
+        posthog_client.capture(
+            "user_logged_in",
+            properties={"is_new_user": is_new_user, "login_method": "password"},
+        )
 ```
 
 ### Event Tracking
-Custom events are captured throughout the app:
+
+`get_current_user` calls `identify_context(str(user.id))` inside the active ASGI middleware context, so authenticated route handlers capture directly:
+
 ```python
-with new_context():
-    identify_context(current_user.email)
-    capture('burrito_considered', properties={'total_considerations': count})
+if posthog_client:
+    posthog_client.capture(
+        "burrito_considered",
+        properties={"total_considerations": new_count},
+    )
 ```
 
 ### Feature Flags
-The dashboard demonstrates feature flag checking:
+
+The dashboard demonstrates feature flag evaluation:
+
 ```python
-show_new_feature = posthog.feature_enabled(
-    'new-dashboard-feature',
-    current_user.email,
-    person_properties={'email': current_user.email, 'is_staff': current_user.is_staff}
-)
-feature_config = posthog.get_feature_flag_payload('new-dashboard-feature', current_user.email)
+if posthog_client:
+    show_new_feature = posthog_client.feature_enabled(
+        "new-dashboard-feature",
+        str(current_user.id),
+        person_properties={"email": current_user.email, "is_staff": current_user.is_staff},
+    )
+    feature_config = posthog_client.get_feature_flag_payload(
+        "new-dashboard-feature", str(current_user.id)
+    )
 ```
 
 ### Error Tracking
 
-The example demonstrates two approaches to error tracking:
-
-Manual capture for specific critical operations** (`app/routers/api.py`).
+Unhandled route exceptions are captured automatically by `PosthogASGIMiddleware`. Handled exceptions in critical paths can be captured explicitly (`app/routers/api.py`):
 
 ```python
 try:
-    # Critical operation that might fail
     result = process_payment()
 except Exception as e:
-    # Manually capture this specific exception
-    with new_context():
-        identify_context(current_user.email)
-        event_id = posthog.capture_exception(e)
-
-    return JSONResponse({
-        "error": "Operation failed",
-        "error_id": event_id,
-        "message": f"Error captured in PostHog. Reference ID: {event_id}"
-    }, status_code=500)
+    event_id = posthog_client.capture_exception(e) if posthog_client else None
+    return JSONResponse(
+        {
+            "error": "Operation failed",
+            "error_id": event_id,
+            "message": f"Error captured in PostHog. Reference ID: {event_id}",
+        },
+        status_code=500,
+    )
 ```
 
 The `/api/test-error` endpoint demonstrates manual exception capture. Use `?capture=true` to capture in PostHog, or `?capture=false` to skip tracking.
@@ -123,7 +153,7 @@ example-apps/fastapi/
 │   ├── config.py                # Pydantic Settings configuration
 │   ├── database.py              # SQLAlchemy setup
 │   ├── dependencies.py          # FastAPI dependency injection
-│   ├── main.py                  # Application factory and lifespan
+│   ├── main.py                  # App factory, PosthogASGIMiddleware, and lifespan
 │   ├── models.py                # User model (SQLAlchemy)
 │   ├── routers/
 │   │   ├── __init__.py          # Routers package
@@ -142,7 +172,7 @@ example-apps/fastapi/
 ## .env.example
 
 ```example
-POSTHOG_PROJECT_TOKEN=<ph_project_token>
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 SECRET_KEY=your-secret-key-here
 DEBUG=True
@@ -167,6 +197,7 @@ POSTHOG_DISABLED=False
 """FastAPI application configuration using Pydantic Settings."""
 
 from functools import lru_cache
+from typing import Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -187,8 +218,9 @@ class Settings(BaseSettings):
     # Database (SQLite like Flask example)
     database_url: str = "sqlite:///./db.sqlite3"
 
-    # PostHog
-    posthog_project_token: str = "<ph_project_token>"
+    # Leave the PostHog token as None when unset rather than defaulting to an empty or placeholder key,
+    # so unconfigured environments skip client creation cleanly instead of sending invalid requests.
+    posthog_project_token: Optional[str] = None
     posthog_host: str = "https://us.i.posthog.com"
     posthog_disabled: bool = False
 
@@ -248,12 +280,13 @@ def init_db():
 ## app/dependencies.py
 
 ```py
-"""Authentication dependencies for FastAPI."""
+"""Authentication and PostHog dependencies for FastAPI."""
 
 from typing import Annotated, Optional
 
-from fastapi import Cookie, Depends, HTTPException, status
+from fastapi import Cookie, Depends, HTTPException, Request, status
 from itsdangerous import BadSignature, URLSafeSerializer
+from posthog import Posthog, identify_context, tag
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -262,6 +295,11 @@ from app.models import User
 
 settings = get_settings()
 serializer = URLSafeSerializer(settings.secret_key)
+
+
+def get_posthog(request: Request) -> Optional[Posthog]:
+    """Retrieve the shared PostHog client attached at app startup, or None when unconfigured."""
+    return getattr(request.app.state, "posthog", None)
 
 
 def get_session_user_id(session_token: Annotated[Optional[str], Cookie()] = None) -> Optional[int]:
@@ -282,13 +320,18 @@ def get_current_user(
     """Get the current authenticated user, or None if not authenticated."""
     if user_id is None:
         return None
-    return User.get_by_id(db, user_id)
+    user = User.get_by_id(db, user_id)
+    # Only identify the ASGI request context when an authenticated user resolves, never with a shared fallback ID.
+    if user is not None:
+        identify_context(str(user.id))
+        tag("is_staff", user.is_staff)
+    return user
 
 
 def require_auth(
     current_user: Annotated[Optional[User], Depends(get_current_user)],
 ) -> User:
-    """Require authentication - raises 401 if not authenticated."""
+    """Require authentication and raise 401 if not authenticated."""
     if current_user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -306,6 +349,7 @@ def create_session_token(user_id: int) -> str:
 CurrentUser = Annotated[Optional[User], Depends(get_current_user)]
 RequiredUser = Annotated[User, Depends(require_auth)]
 DbSession = Annotated[Session, Depends(get_db)]
+PostHogClient = Annotated[Optional[Posthog], Depends(get_posthog)]
 
 ```
 
@@ -316,38 +360,54 @@ DbSession = Annotated[Session, Depends(get_db)]
 ```py
 """FastAPI application with PostHog integration."""
 
+import atexit
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
-import posthog
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import JSONResponse
 from fastapi.templating import Jinja2Templates
+from posthog import Posthog
+from posthog.integrations.asgi import PosthogASGIMiddleware
 
 from app.config import get_settings
 from app.database import SessionLocal, init_db
-from app.middleware import PostHogMiddleware
 from app.models import User
 from app.routers import api, main
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 # Setup templates
 templates_dir = Path(__file__).parent / "templates"
 templates = Jinja2Templates(directory=str(templates_dir))
 
+# Construct the PostHog client at app build time only when a real token is configured,
+# leaving posthog_client as None instead of passing an empty or placeholder key.
+_posthog_token = (settings.posthog_project_token or "").strip()
+posthog_client: Optional[Posthog]
+if not settings.posthog_disabled and _posthog_token:
+    posthog_client = Posthog(
+        _posthog_token,
+        host=settings.posthog_host,
+        enable_exception_autocapture=True,
+        debug=settings.debug,
+    )
+    atexit.register(posthog_client.shutdown)
+else:
+    posthog_client = None
+    if not settings.posthog_disabled and settings.debug:
+        logger.warning(
+            "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, "
+            "this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
+        )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan events for startup/shutdown."""
-    # Startup: Initialize PostHog
-    if not settings.posthog_disabled:
-        posthog.api_key = settings.posthog_project_token
-        posthog.host = settings.posthog_host
-        posthog.debug = settings.debug
-
-    # Initialize database and seed default user
+    """Application lifespan events for startup and shutdown."""
     init_db()
     db = SessionLocal()
     try:
@@ -363,9 +423,12 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # Shutdown: Flush PostHog events
-    if not settings.posthog_disabled:
-        posthog.flush()
+    # Flush queued events before the process exits without failing shutdown on network errors.
+    if posthog_client is not None:
+        try:
+            posthog_client.flush()
+        except Exception:
+            pass
 
 
 app = FastAPI(
@@ -373,8 +436,10 @@ app = FastAPI(
     description="Example application demonstrating PostHog integration with FastAPI",
     lifespan=lifespan,
 )
+app.state.posthog = posthog_client
 
-app.add_middleware(PostHogMiddleware)
+if posthog_client is not None:
+    app.add_middleware(PosthogASGIMiddleware, client=posthog_client)
 
 # Include routers
 app.include_router(main.router)
@@ -400,88 +465,6 @@ async def internal_error_handler(request: Request, exc):
     return templates.TemplateResponse(
         request, "errors/500.html", status_code=500
     )
-
-```
-
----
-
-## app/middleware.py
-
-```py
-"""PostHog middleware for automatic context and user identification.
-
-Uses pure ASGI middleware instead of BaseHTTPMiddleware for better performance/best practices.
-"""
-
-from http.cookies import SimpleCookie
-from typing import Callable, Optional
-
-from posthog import identify_context, new_context, tag
-
-from app.config import get_settings
-from app.database import SessionLocal
-from app.dependencies import serializer
-from app.models import User
-
-
-class PostHogMiddleware:
-    """Pure ASGI middleware that wraps each request in a PostHog context.
-
-    If the user is authenticated, identifies them in the context so routes
-    can just call capture() without needing to set up context each time.
-
-    Uses pure ASGI interface for better performance than BaseHTTPMiddleware.
-    """
-
-    def __init__(self, app):
-        self.app = app
-        self.settings = get_settings()
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or self.settings.posthog_disabled:
-            await self.app(scope, receive, send)
-            return
-
-        user = self._get_user_from_scope(scope)
-
-        with new_context():
-            if user:
-                identify_context(str(user.id))
-                tag("is_staff", user.is_staff)
-
-            await self.app(scope, receive, send)
-
-    def _get_user_from_scope(self, scope) -> Optional[User]:
-        """Extract authenticated user from session cookie in ASGI scope."""
-        headers = dict(scope.get("headers", []))
-        cookie_header = headers.get(b"cookie", b"").decode("utf-8")
-
-        if not cookie_header:
-            return None
-
-        cookies = SimpleCookie()
-        cookies.load(cookie_header)
-
-        session_cookie = cookies.get("session_token")
-        if not session_cookie:
-            return None
-
-        session_token = session_cookie.value
-
-        try:
-            data = serializer.loads(session_token)
-            user_id = data.get("user_id")
-        except Exception:
-            return None
-
-        if not user_id:
-            return None
-
-        db = SessionLocal()
-        try:
-            return User.get_by_id(db, user_id)
-        finally:
-            db.close()
 
 ```
 
@@ -595,14 +578,13 @@ class User(Base):
 ```py
 """API endpoints demonstrating PostHog integration patterns."""
 
+from datetime import datetime, timezone
 from typing import Annotated
 
-import posthog
 from fastapi import APIRouter, Cookie, Form, Query
 from fastapi.responses import JSONResponse
-from posthog import capture
 
-from app.dependencies import RequiredUser
+from app.dependencies import PostHogClient, RequiredUser
 
 router = APIRouter()
 
@@ -612,13 +594,18 @@ MAX_BURRITO_COUNT = 10000
 @router.post("/burrito/consider")
 async def consider_burrito(
     current_user: RequiredUser,
+    posthog_client: PostHogClient,
     burrito_count: Annotated[int, Cookie()] = 0,
 ):
     """Track burrito consideration event."""
     safe_count = max(0, min(burrito_count, MAX_BURRITO_COUNT))
     new_count = safe_count + 1
 
-    capture("burrito_considered", properties={"total_considerations": new_count})
+    if posthog_client:
+        posthog_client.capture(
+            "burrito_considered",
+            properties={"total_considerations": new_count},
+        )
 
     response = JSONResponse({"success": True, "count": new_count})
     response.set_cookie(
@@ -633,6 +620,7 @@ async def consider_burrito(
 @router.post("/test-error")
 async def test_error(
     current_user: RequiredUser,
+    posthog_client: PostHogClient,
     capture_param: Annotated[str, Query(alias="capture")] = "true",
 ):
     """Test endpoint demonstrating manual exception capture in PostHog."""
@@ -642,7 +630,7 @@ async def test_error(
         raise Exception("Test exception from critical operation")
     except Exception as e:
         if should_capture:
-            event_id = posthog.capture_exception(e)
+            event_id = posthog_client.capture_exception(e) if posthog_client else None
             return JSONResponse(
                 {
                     "error": "Operation failed",
@@ -651,13 +639,13 @@ async def test_error(
                 },
                 status_code=500,
             )
-        else:
-            return JSONResponse({"error": "Operation failed"}, status_code=500)
+        return JSONResponse({"error": "Operation failed"}, status_code=500)
 
 
 @router.post("/trigger-error")
 async def trigger_error(
     current_user: RequiredUser,
+    posthog_client: PostHogClient,
     error_type: Annotated[str, Form()] = "generic",
 ):
     """Trigger different error types for testing error tracking."""
@@ -678,11 +666,12 @@ async def trigger_error(
         else:
             raise Exception(error_message)
     except Exception as e:
-        posthog.capture_exception(e)
-        capture(
-            "error_triggered",
-            properties={"error_type": safe_error_type, "error_message": error_message},
-        )
+        if posthog_client:
+            posthog_client.capture_exception(e)
+            posthog_client.capture(
+                "error_triggered",
+                properties={"error_type": safe_error_type, "error_message": error_message},
+            )
 
         return JSONResponse(
             {
@@ -696,6 +685,7 @@ async def trigger_error(
 @router.post("/reports/activity")
 async def generate_activity_report(
     current_user: RequiredUser,
+    posthog_client: PostHogClient,
     report_type: Annotated[str, Form()] = "summary",
 ):
     """Generate user activity report."""
@@ -711,21 +701,22 @@ async def generate_activity_report(
     }
 
     if safe_report_type == "detailed":
-        report_data["account_age_days"] = (
-            __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-            - current_user.date_joined
-        ).days
+        joined = current_user.date_joined
+        if joined.tzinfo is None:
+            joined = joined.replace(tzinfo=timezone.utc)
+        report_data["account_age_days"] = (datetime.now(timezone.utc) - joined).days
 
     row_count = len(report_data)
 
-    capture(
-        "report_generated",
-        properties={
-            "report_type": safe_report_type,
-            "row_count": row_count,
-            "username": current_user.email,
-        },
-    )
+    # Omit email and username PII from event properties because request context already attributes to current_user.id.
+    if posthog_client:
+        posthog_client.capture(
+            "report_generated",
+            properties={
+                "report_type": safe_report_type,
+                "row_count": row_count,
+            },
+        )
 
     return JSONResponse(
         {
@@ -748,15 +739,15 @@ async def generate_activity_report(
 from pathlib import Path
 from typing import Annotated
 
-import posthog
-from fastapi import APIRouter, Cookie, Depends, Form, Request
+from fastapi import APIRouter, Cookie, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from posthog import capture, identify_context, new_context
+from posthog import identify_context, new_context
 
 from app.dependencies import (
     CurrentUser,
     DbSession,
+    PostHogClient,
     RequiredUser,
     create_session_token,
 )
@@ -771,7 +762,7 @@ templates = Jinja2Templates(directory=str(templates_dir))
 
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request, current_user: CurrentUser, db: DbSession):
-    """Home/login page."""
+    """Home and login page."""
     if current_user:
         return RedirectResponse(url="/dashboard", status_code=302)
 
@@ -784,25 +775,40 @@ async def home(request: Request, current_user: CurrentUser, db: DbSession):
 async def login(
     request: Request,
     db: DbSession,
-    email: Annotated[str, Form()],
-    password: Annotated[str, Form()],
+    posthog_client: PostHogClient,
+    email: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
 ):
     """Handle login form submission."""
-    user = User.authenticate(db, email, password)
+    clean_email = email.strip()
+    # Reject empty credentials before authentication and omit analytics calls when no user resolves.
+    if not clean_email or not password:
+        return templates.TemplateResponse(
+            request,
+            "home.html",
+            {"current_user": None, "error": "Email and password are required"},
+        )
+
+    user = User.authenticate(db, clean_email, password)
 
     if user:
         is_new_user = user.record_login(db)
-        with new_context():
-            identify_context(str(user.id))
-            capture(
-                "user_logged_in",
-                properties={
-                    "$set": {"email": user.email, "is_staff": user.is_staff},
-                    "is_new_user": is_new_user,
-                },
-            )
+        if posthog_client:
+            user_id = str(user.id)
+            with new_context(client=posthog_client):
+                identify_context(user_id)
+                posthog_client.set(
+                    distinct_id=user_id,
+                    properties={"email": user.email, "is_staff": user.is_staff},
+                )
+                posthog_client.capture(
+                    "user_logged_in",
+                    properties={
+                        "is_new_user": is_new_user,
+                        "login_method": "password",
+                    },
+                )
 
-        # Create session and redirect
         response = RedirectResponse(url="/dashboard", status_code=302)
         response.set_cookie(
             key="session_token",
@@ -812,7 +818,6 @@ async def login(
         )
         return response
 
-    # Login failed
     return templates.TemplateResponse(
         request,
         "home.html",
@@ -835,18 +840,21 @@ async def signup_page(request: Request, current_user: CurrentUser):
 async def signup(
     request: Request,
     db: DbSession,
-    email: Annotated[str, Form()],
-    password: Annotated[str, Form()],
-    password_confirm: Annotated[str, Form()],
+    posthog_client: PostHogClient,
+    email: Annotated[str, Form()] = "",
+    password: Annotated[str, Form()] = "",
+    password_confirm: Annotated[str, Form()] = "",
 ):
     """Handle signup form submission."""
+    clean_email = email.strip()
     error = None
 
-    if not email or not password:
+    # Validate signup input before creating a user so invalid submissions never emit analytics.
+    if not clean_email or not password:
         error = "Email and password are required"
     elif password != password_confirm:
         error = "Passwords do not match"
-    elif User.get_by_email(db, email):
+    elif User.get_by_email(db, clean_email):
         error = "Email already registered"
 
     if error:
@@ -854,20 +862,25 @@ async def signup(
             request, "signup.html", {"current_user": None, "error": error}
         )
 
-    # Create new user
-    user = User.create_user(db, email=email, password=password, is_staff=False)
+    user = User.create_user(db, email=clean_email, password=password, is_staff=False)
 
-    with new_context():
-        identify_context(str(user.id))
-        capture(
-            "user_signed_up",
-            properties={
-                "$set": {"email": user.email, "is_staff": user.is_staff},
-                "signup_method": "form",
-            },
-        )
+    if posthog_client:
+        user_id = str(user.id)
+        with new_context(client=posthog_client):
+            identify_context(user_id)
+            posthog_client.set(
+                distinct_id=user_id,
+                properties={
+                    "email": user.email,
+                    "is_staff": user.is_staff,
+                    "date_joined": user.date_joined.isoformat(),
+                },
+            )
+            posthog_client.capture(
+                "user_signed_up",
+                properties={"signup_method": "form"},
+            )
 
-    # Create session and redirect
     response = RedirectResponse(url="/dashboard", status_code=302)
     response.set_cookie(
         key="session_token",
@@ -879,9 +892,10 @@ async def signup(
 
 
 @router.get("/logout")
-async def logout(current_user: RequiredUser):
+async def logout(current_user: RequiredUser, posthog_client: PostHogClient):
     """Logout and capture event."""
-    capture("user_logged_out")
+    if posthog_client:
+        posthog_client.capture("user_logged_out")
 
     response = RedirectResponse(url="/", status_code=302)
     response.delete_cookie(key="session_token")
@@ -892,24 +906,30 @@ async def logout(current_user: RequiredUser):
 async def dashboard(
     request: Request,
     current_user: RequiredUser,
+    posthog_client: PostHogClient,
 ):
     """Dashboard with feature flag demonstration."""
-    capture("dashboard_viewed", properties={"is_staff": current_user.is_staff})
+    user_id = str(current_user.id)
 
-    # Check feature flag
-    show_new_feature = posthog.feature_enabled(
-        "new-dashboard-feature",
-        str(current_user.id),
-        person_properties={
-            "email": current_user.email,
-            "is_staff": current_user.is_staff,
-        },
-    )
-
-    # Get feature flag payload
-    feature_config = posthog.get_feature_flag_payload(
-        "new-dashboard-feature", str(current_user.id)
-    )
+    if posthog_client:
+        posthog_client.capture(
+            "dashboard_viewed",
+            properties={"is_staff": current_user.is_staff},
+        )
+        show_new_feature = posthog_client.feature_enabled(
+            "new-dashboard-feature",
+            user_id,
+            person_properties={
+                "email": current_user.email,
+                "is_staff": current_user.is_staff,
+            },
+        )
+        feature_config = posthog_client.get_feature_flag_payload(
+            "new-dashboard-feature", user_id
+        )
+    else:
+        show_new_feature = False
+        feature_config = None
 
     return templates.TemplateResponse(
         request,
@@ -937,9 +957,14 @@ async def burrito(
 
 
 @router.get("/profile", response_class=HTMLResponse)
-async def profile(request: Request, current_user: RequiredUser):
+async def profile(
+    request: Request,
+    current_user: RequiredUser,
+    posthog_client: PostHogClient,
+):
     """User profile page."""
-    capture("profile_viewed")
+    if posthog_client:
+        posthog_client.capture("profile_viewed")
 
     return templates.TemplateResponse(
         request, "profile.html", {"current_user": current_user}
@@ -951,16 +976,21 @@ async def update_profile(
     request: Request,
     db: DbSession,
     current_user: RequiredUser,
-    name: Annotated[str, Form()],
+    posthog_client: PostHogClient,
+    name: Annotated[str, Form()] = "",
 ):
     """Handle profile update."""
     fields_changed = current_user.update_profile(db, name=name)
 
-    if fields_changed:
-        capture(
+    if fields_changed and posthog_client:
+        # Update PII on the person profile via set() and keep email and name out of event properties.
+        posthog_client.set(
+            distinct_id=str(current_user.id),
+            properties={"name": current_user.name},
+        )
+        posthog_client.capture(
             "profile_updated",
             properties={
-                "username": current_user.email,
                 "fields_changed": fields_changed,
             },
         )
@@ -1172,12 +1202,12 @@ async def update_profile(
 <div class="card">
     <h3>Code Example</h3>
     <pre>
-# API endpoint captures the event
-with new_context():
-    identify_context(current_user.email)
-    capture('burrito_considered', properties={
-        'total_considerations': burrito_count
-    })</pre>
+# Request context is already identified via PosthogASGIMiddleware + get_current_user
+if posthog_client:
+    posthog_client.capture(
+        'burrito_considered',
+        properties={'total_considerations': new_count},
+    )</pre>
 </div>
 {% endblock %}
 
@@ -1237,21 +1267,19 @@ async function considerBurrito() {
 
     <h3 style="margin-top: 20px;">Code Example</h3>
     <pre>
-# Check if feature flag is enabled
-show_new_feature = posthog.feature_enabled(
-    'new-dashboard-feature',
-    user_id,
-    person_properties={
-        'email': current_user.email,
-        'is_staff': current_user.is_staff
-    }
-)
-
-# Get feature flag payload
-feature_config = posthog.get_feature_flag_payload(
-    'new-dashboard-feature',
-    user_id
-)</pre>
+if posthog_client:
+    show_new_feature = posthog_client.feature_enabled(
+        'new-dashboard-feature',
+        str(current_user.id),
+        person_properties={
+            'email': current_user.email,
+            'is_staff': current_user.is_staff,
+        },
+    )
+    feature_config = posthog_client.get_feature_flag_payload(
+        'new-dashboard-feature',
+        str(current_user.id),
+    )</pre>
 </div>
 {% endblock %}
 
@@ -1425,13 +1453,11 @@ feature_config = posthog.get_feature_flag_payload(
 try:
     raise ValueError('Invalid value provided')
 except Exception as e:
-    # Capture exception and event with user context
-    with new_context():
-        identify_context(current_user.email)
-        posthog.capture_exception(e)
-        capture('error_triggered', properties={
+    if posthog_client:
+        posthog_client.capture_exception(e)
+        posthog_client.capture('error_triggered', properties={
             'error_type': 'value',
-            'error_message': str(e)
+            'error_message': str(e),
         })</pre>
 </div>
 {% endblock %}
@@ -1522,24 +1548,29 @@ async function generateReport(reportType) {
 
 <div class="card">
     <h2>PostHog Integration</h2>
-    <p>When you sign up, the following PostHog events are captured:</p>
+    <p>When you sign up, the following PostHog actions run:</p>
     <ul style="margin-left: 20px; color: #666;">
-        <li><code>identify_context()</code> - Associates your email with the context</li>
-        <li><code>tag()</code> - Sets person properties (email, etc.)</li>
-        <li><code>user_signed_up</code> event - Tracks the signup action</li>
+        <li><code>identify_context()</code> - Associates your stable user ID with the request context</li>
+        <li><code>posthog_client.set()</code> - Sets person properties such as email on the person profile</li>
+        <li><code>user_signed_up</code> event - Tracks the signup action without PII in event properties</li>
     </ul>
 
     <h3 style="margin-top: 20px;">Code Example</h3>
     <pre>
 # After creating the user
-with new_context():
-    identify_context(user.email)
-
-    tag('email', user.email)
-    tag('is_staff', user.is_staff)
-    tag('date_joined', user.date_joined.isoformat())
-
-    capture('user_signed_up', properties={'signup_method': 'form'})</pre>
+if posthog_client:
+    user_id = str(user.id)
+    with new_context(client=posthog_client):
+        identify_context(user_id)
+        posthog_client.set(
+            distinct_id=user_id,
+            properties={
+                'email': user.email,
+                'is_staff': user.is_staff,
+                'date_joined': user.date_joined.isoformat(),
+            },
+        )
+        posthog_client.capture('user_signed_up', properties={'signup_method': 'form'})</pre>
 </div>
 {% endblock %}
 

@@ -14,10 +14,10 @@ This is a [Django](https://djangoproject.com) example demonstrating PostHog inte
 ## Features
 
 - **Product analytics**: Track user events and behaviors
-- **Error tracking**: Capture and track exceptions automatically
-- **User identification**: Associate events with authenticated users via context
+- **Error tracking**: Capture and track unhandled and handled exceptions
+- **User identification**: Associate events with authenticated users via request context and auth signals
 - **Feature flags**: Control feature rollouts with PostHog feature flags
-- **Server-side tracking**: All tracking happens server-side with the Python SDK
+- **Server-side tracking**: All tracking happens server-side with an instance-based `Posthog` client
 - **Context middleware**: Automatic session and user context extraction
 
 ## Getting started
@@ -25,19 +25,23 @@ This is a [Django](https://djangoproject.com) example demonstrating PostHog inte
 ### 1. Install dependencies
 
 ```bash
-pip install posthog
+pip install -r requirements.txt
 ```
 
 ### 2. Configure environment variables
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` in the root directory and fill in your PostHog project token:
 
 ```bash
-POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+cp .env.example .env
+```
+
+```bash
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings).
+Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings). If `POSTHOG_PROJECT_TOKEN` is left unset, the app skips PostHog initialization cleanly and logs a development warning instead of failing on startup.
 
 ### 3. Run migrations
 
@@ -63,19 +67,20 @@ django/
 ├── .gitignore
 ├── posthog_example/
 │   ├── __init__.py
-│   ├── settings.py              # Django settings with PostHog config
+│   ├── settings.py              # Django settings and POSTHOG_MW_CLIENT setup
 │   ├── urls.py                  # URL routing
 │   ├── wsgi.py                  # WSGI application
 │   └── asgi.py                  # ASGI application
 └── core/
     ├── __init__.py
-    ├── apps.py                  # AppConfig with PostHog initialization
+    ├── apps.py                  # AppConfig wiring auth signals
+    ├── signals.py               # user_logged_in signal for context identity
     ├── views.py                 # Views with event tracking examples
     ├── urls.py                  # App URL patterns
     └── templates/
         └── core/
             ├── base.html        # Base template
-            ├── home.html        # Home/login page
+            ├── home.html        # Home and login page
             ├── burrito.html     # Burrito page with event tracking
             ├── dashboard.html   # Dashboard with feature flag example
             └── profile.html     # Profile page
@@ -83,122 +88,162 @@ django/
 
 ## Key integration points
 
-### PostHog initialization (core/apps.py)
+### Django settings configuration (`posthog_example/settings.py`)
 
 ```python
-import posthog
-from django.conf import settings
-
-class CoreConfig(AppConfig):
-    name = 'core'
-
-    def ready(self):
-        posthog.api_key = settings.POSTHOG_PROJECT_TOKEN
-        posthog.host = settings.POSTHOG_HOST
-```
-
-### Django settings configuration (settings.py)
-
-```python
+import atexit
+import logging
 import os
+from posthog import Posthog
 
-# PostHog configuration
-POSTHOG_PROJECT_TOKEN = os.environ.get('POSTHOG_PROJECT_TOKEN', '<ph_project_token>')
+logger = logging.getLogger(__name__)
+
+# Leave the token as None when unset rather than defaulting to a placeholder key.
+POSTHOG_PROJECT_TOKEN = os.environ.get('POSTHOG_PROJECT_TOKEN')
 POSTHOG_HOST = os.environ.get('POSTHOG_HOST', 'https://us.i.posthog.com')
+POSTHOG_DISABLED = os.environ.get('POSTHOG_DISABLED', 'False').lower() == 'true'
+
+_posthog_token = (POSTHOG_PROJECT_TOKEN or '').strip()
+if not POSTHOG_DISABLED and _posthog_token:
+    POSTHOG_MW_CLIENT = Posthog(
+        _posthog_token,
+        host=POSTHOG_HOST,
+        enable_exception_autocapture=True,
+        debug=DEBUG,
+    )
+    atexit.register(POSTHOG_MW_CLIENT.shutdown)
+else:
+    POSTHOG_MW_CLIENT = None
+    if DEBUG and not POSTHOG_DISABLED:
+        logger.warning(
+            'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, '
+            'this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured'
+        )
 
 MIDDLEWARE = [
-    # ... other middleware
-    'posthog.integrations.django.PosthogContextMiddleware',
+    # ... other middleware including AuthenticationMiddleware
 ]
+
+if POSTHOG_MW_CLIENT is not None:
+    MIDDLEWARE.append('posthog.integrations.django.PosthogContextMiddleware')
 ```
 
 ### Built-in context middleware
 
-The PostHog SDK includes a Django middleware that automatically wraps all requests with a context. It extracts session and user information from request headers and tags all events captured during the request.
-
-The middleware automatically extracts:
+`PosthogContextMiddleware` wraps each request in a PostHog context and captures unhandled view exceptions using `POSTHOG_MW_CLIENT`. It extracts:
 
 - **Session ID** from the `X-POSTHOG-SESSION-ID` header
-- **Distinct ID** from the `X-POSTHOG-DISTINCT-ID` header
+- **Distinct ID** from the `X-POSTHOG-DISTINCT-ID` header or `str(request.user.pk)` when authenticated
 - **Current URL** as `$current_url`
 - **Request method** as `$request_method`
 
-### User identification (core/views.py)
+### Login signal identification (`core/signals.py`)
+
+Because the middleware reads `request.user` before the view runs, a login POST starts out unauthenticated. Hooking `user_logged_in` updates the active request context and sets person properties via `client.set()` without putting PII on event properties:
 
 ```python
-import posthog
+from django.conf import settings
+from django.contrib.auth.signals import user_logged_in
+from django.dispatch import receiver
+from posthog import identify_context
 
-def login_view(request):
-    # ... authentication logic
-    if user:
-        with posthog.new_context():
-            posthog.identify_context(str(user.id))
-            posthog.tag('email', user.email)
-            posthog.tag('username', user.username)
-            posthog.capture('user_logged_in', properties={
-                'login_method': 'email',
-            })
+@receiver(user_logged_in)
+def identify_posthog_user(sender, request, user, **kwargs):
+    if user is None or user.pk is None:
+        return
+
+    user_id = str(user.pk)
+    identify_context(user_id)
+
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        client.set(
+            distinct_id=user_id,
+            properties={
+                'email': user.email,
+                'username': user.username,
+                'is_staff': user.is_staff,
+            },
+        )
 ```
 
-### Event tracking (core/views.py)
+### Event tracking (`core/views.py`)
+
+In authenticated views, the middleware has already identified the context with `request.user.pk`, so `client.capture()` needs no manual wrapper or fallback ID:
 
 ```python
-import posthog
+from django.conf import settings
+from django.contrib.auth.decorators import login_required
 
-def consider_burrito(request):
-    user_id = str(request.user.id) if request.user.is_authenticated else 'anonymous'
+@login_required
+def consider_burrito_view(request):
+    count = request.session.get('burrito_count', 0) + 1
+    request.session['burrito_count'] = count
 
-    with posthog.new_context():
-        posthog.identify_context(user_id)
-        posthog.capture('burrito_considered', properties={
-            'total_considerations': request.session.get('burrito_count', 0),
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        client.capture('burrito_considered', properties={
+            'total_considerations': count,
         })
 ```
 
-### Feature flags (core/views.py)
+### Feature flags (`core/views.py`)
 
 ```python
-import posthog
+from django.conf import settings
+from django.contrib.auth.decorators import login_required
 
+@login_required
 def dashboard_view(request):
-    user_id = str(request.user.id) if request.user.is_authenticated else 'anonymous'
+    user_id = str(request.user.pk)
+    client = settings.POSTHOG_MW_CLIENT
 
-    show_new_feature = posthog.feature_enabled(
-        'new-dashboard-feature',
-        distinct_id=user_id
+    show_new_feature = (
+        client.feature_enabled(
+            'new-dashboard-feature',
+            distinct_id=user_id,
+            person_properties={
+                'email': request.user.email,
+                'is_staff': request.user.is_staff,
+            },
+        )
+        if client
+        else False
     )
 
     return render(request, 'core/dashboard.html', {
-        'show_new_feature': show_new_feature
+        'show_new_feature': show_new_feature,
     })
 ```
 
-### Error tracking (core/views.py)
+### Error tracking (`core/views.py`)
 
-Capture exceptions manually using `capture_exception()`:
+Unhandled view exceptions are captured automatically by `PosthogContextMiddleware`. Handled exceptions can also be captured manually:
 
 ```python
-import posthog
+from django.conf import settings
 
-def profile_view(request):
+def trigger_error_view(request):
     try:
         risky_operation()
     except Exception as e:
-        posthog.capture_exception(e)
+        client = settings.POSTHOG_MW_CLIENT
+        if client:
+            client.capture_exception(e)
 ```
 
 ## Frontend integration (optional)
 
-If you're using PostHog's JavaScript SDK on the frontend, enable tracing headers to connect frontend sessions with backend events:
+If you also initialize `posthog-js` in the browser, configure `tracing_headers` with your backend hostname so `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` are sent on requests:
 
 ```javascript
-posthog.init('<ph_project_token>', {
-    api_host: 'https://us.i.posthog.com',
-    tracing_headers: ['your-backend-domain.com'],
-})
+if (posthogProjectToken) {
+    posthog.init(posthogProjectToken, {
+        api_host: 'https://us.i.posthog.com',
+        tracing_headers: [window.location.hostname],
+    })
+}
 ```
-
-This automatically adds `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers to requests, which the Django middleware extracts to maintain context.
 
 ## Learn more
 
@@ -234,13 +279,12 @@ DEBUG=True
 
 ```py
 """
-Django AppConfig that initializes PostHog when the application starts.
+Django AppConfig that wires up PostHog authentication signals on startup.
 
-This ensures the SDK is configured once when Django starts, making it available throughout the application.
+The Posthog client itself is constructed in posthog_example/settings.py as POSTHOG_MW_CLIENT.
 """
 
 from django.apps import AppConfig
-from django.conf import settings
 
 
 class CoreConfig(AppConfig):
@@ -248,30 +292,7 @@ class CoreConfig(AppConfig):
     name = 'core'
 
     def ready(self):
-        """
-        Initialize PostHog when Django starts.
-
-        This method is called once when Django starts. We configure the
-        PostHog SDK here so it's available everywhere in the application.
-
-        Note: Import posthog inside this method to avoid import issues
-        during Django's startup sequence.
-        """
-        import posthog
-
-        # Configure PostHog with settings from Django settings
-        posthog.api_key = settings.POSTHOG_PROJECT_TOKEN
-        posthog.host = settings.POSTHOG_HOST
-
-        # Honor the POSTHOG_DISABLED setting (useful for testing)
-        if settings.POSTHOG_DISABLED:
-            posthog.disabled = True
-
-        # Optional: Enable debug mode in development
-        if settings.DEBUG:
-            posthog.debug = True
-
-        # Register the auth signal that identifies the login request's context.
+        """Register the auth signal that identifies the login request context."""
         from . import signals  # noqa: F401
 
 ```
@@ -284,35 +305,43 @@ class CoreConfig(AppConfig):
 """PostHog identity for the login request.
 
 The middleware reads request.user once, before any view runs. On a login request
-the visitor is still anonymous at that point, so the request's context has no
+the visitor is still anonymous at that point, so the request context has no
 distinct ID, and calling login() inside the view does not change that. This
 signal runs inside the login request and identifies the ambient context, so
 every capture later in that same request is attributed to the user who just
-logged in. Requests made after login don't need this: the middleware sees the
-authenticated user from the start.
+logged in. Requests made after login do not need this because the middleware
+sees the authenticated user from the start.
 """
 
-import posthog
-from posthog import identify_context
+from django.conf import settings
 from django.contrib.auth.signals import user_logged_in
 from django.dispatch import receiver
+from posthog import identify_context
 
 
 @receiver(user_logged_in)
 def identify_posthog_user(sender, request, user, **kwargs):
-    identify_context(str(user.pk))
+    # Skip identification if the user has no primary key rather than inventing a fallback ID.
+    if user is None or user.pk is None:
+        return
 
-    # PII belongs in person properties, never in event properties.
-    posthog.set(
-        distinct_id=str(user.pk),
-        properties={
-            'email': user.email,
-            'username': user.username,
-            'name': user.get_full_name() or user.username,
-            'is_staff': user.is_staff,
-            'date_joined': user.date_joined.isoformat(),
-        },
-    )
+    user_id = str(user.pk)
+    identify_context(user_id)
+
+    # Guard against missing PostHog configuration so login still works without a token.
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        # PII belongs in person properties via set(), never in capture() event properties.
+        client.set(
+            distinct_id=user_id,
+            properties={
+                'email': user.email,
+                'username': user.username,
+                'name': user.get_full_name() or user.username,
+                'is_staff': user.is_staff,
+                'date_joined': user.date_joined.isoformat(),
+            },
+        )
 
 ```
 
@@ -487,12 +516,10 @@ def identify_posthog_user(sender, request, user, **kwargs):
 
 <div class="card">
     <h3>How event tracking works</h3>
-    <p>Each time you click the button, a <code>burrito_considered</code> event is sent to PostHog:</p>
-    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto; margin-top: 15px;"><code>from posthog import new_context, identify_context, capture
-
-with new_context():
-    identify_context(user_id)
-    capture('burrito_considered', properties={
+    <p>Each time you click the button, a <code>burrito_considered</code> event is sent to PostHog. Because <code>PosthogContextMiddleware</code> already attributes the request to the signed-in user, the view captures directly:</p>
+    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto; margin-top: 15px;"><code>client = settings.POSTHOG_MW_CLIENT
+if client:
+    client.capture('burrito_considered', properties={
         'total_considerations': count,
     })</code></pre>
 </div>
@@ -566,21 +593,20 @@ async function considerBurrito() {
 
 <div class="card">
     <h3>How feature flags work</h3>
-    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto;"><code># Check if a feature flag is enabled
-show_feature = posthog.feature_enabled(
-    'new-dashboard-feature',
-    distinct_id=user_id,
-    person_properties={
-        'email': user.email,
-        'is_staff': user.is_staff,
-    }
-)
-
-# Get feature flag payload for configuration
-config = posthog.get_feature_flag_payload(
-    'new-dashboard-feature',
-    distinct_id=user_id,
-)</code></pre>
+    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto;"><code>client = settings.POSTHOG_MW_CLIENT
+if client:
+    show_feature = client.feature_enabled(
+        'new-dashboard-feature',
+        distinct_id=str(request.user.pk),
+        person_properties={
+            'email': request.user.email,
+            'is_staff': request.user.is_staff,
+        },
+    )
+    config = client.get_feature_flag_payload(
+        'new-dashboard-feature',
+        distinct_id=str(request.user.pk),
+    )</code></pre>
 </div>
 {% endblock %}
 
@@ -620,11 +646,11 @@ config = posthog.get_feature_flag_payload(
 <div class="card">
     <h3>What this example demonstrates</h3>
     <ul style="padding-left: 20px;">
-        <li><strong>User identification</strong> - Users are identified with <code>identify_context()</code> on login</li>
-        <li><strong>Pageview tracking</strong> - Middleware extracts session and user context</li>
-        <li><strong>Event tracking</strong> - Custom events captured with <code>capture()</code> in context</li>
-        <li><strong>Feature flags</strong> - Conditional features with <code>posthog.feature_enabled()</code></li>
-        <li><strong>Error tracking</strong> - Exceptions captured with <code>capture_exception()</code></li>
+        <li><strong>User identification</strong> - Users are identified with <code>identify_context()</code> via Django's <code>user_logged_in</code> signal and person properties are set via <code>client.set()</code></li>
+        <li><strong>Context middleware</strong> - <code>PosthogContextMiddleware</code> extracts session and user context automatically</li>
+        <li><strong>Event tracking</strong> - Custom events captured with <code>client.capture()</code> without PII in event properties</li>
+        <li><strong>Feature flags</strong> - Conditional features with <code>client.feature_enabled()</code></li>
+        <li><strong>Error tracking</strong> - Exceptions captured automatically and manually with <code>client.capture_exception()</code></li>
     </ul>
 </div>
 {% endblock %}
@@ -689,12 +715,13 @@ config = posthog.get_feature_flag_payload(
 
 <div class="card">
     <h3>How error tracking works</h3>
-    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto;"><code>import posthog
+    <pre style="background: #f3f4f6; padding: 15px; border-radius: 5px; overflow-x: auto;"><code>client = settings.POSTHOG_MW_CLIENT
 
 try:
     risky_operation()
 except Exception as e:
-    posthog.capture_exception(e)</code></pre>
+    if client:
+        client.capture_exception(e)</code></pre>
 </div>
 {% endblock %}
 
@@ -781,13 +808,12 @@ urlpatterns = [
 ```py
 """Django views demonstrating PostHog integration patterns"""
 
-import posthog
-from posthog import capture
-from django.shortcuts import render, redirect
+from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
-from django.contrib import messages
 from django.http import JsonResponse
+from django.shortcuts import redirect, render
 from django.views.decorators.http import require_POST
 
 
@@ -797,19 +823,26 @@ def home_view(request):
         return redirect('dashboard')
 
     if request.method == 'POST':
-        username = request.POST.get('username')
-        password = request.POST.get('password')
+        username = (request.POST.get('username') or '').strip()
+        password = request.POST.get('password') or ''
+
+        # Reject empty credentials before authentication and omit event capture when no user resolves.
+        if not username or not password:
+            messages.error(request, 'Username and password are required')
+            return render(request, 'core/home.html')
 
         user = authenticate(request, username=username, password=password)
 
         if user is not None:
             login(request, user)
 
-            # PostHog: the user_logged_in signal (core/signals.py) has identified
-            # this request's context, so a plain capture is attributed.
-            capture('user_logged_in', properties={
-                'login_method': 'email',
-            })
+            # The user_logged_in signal (core/signals.py) already identified this request context,
+            # so a plain capture on the configured client is attributed to user.pk without PII properties.
+            client = settings.POSTHOG_MW_CLIENT
+            if client:
+                client.capture('user_logged_in', properties={
+                    'login_method': 'username',
+                })
 
             return redirect('dashboard')
         else:
@@ -820,10 +853,11 @@ def home_view(request):
 
 def logout_view(request):
     """Logout the current user"""
+    # Only capture logout when an authenticated session is active, and before logout() clears it.
     if request.user.is_authenticated:
-        # PostHog: the middleware identified this request's context from the
-        # still-authenticated user, so capture before calling logout().
-        capture('user_logged_out')
+        client = settings.POSTHOG_MW_CLIENT
+        if client:
+            client.capture('user_logged_out')
 
         logout(request)
 
@@ -833,29 +867,30 @@ def logout_view(request):
 @login_required
 def dashboard_view(request):
     """Dashboard page with feature flag example"""
-    user_id = str(request.user.id)
+    user_id = str(request.user.pk)
+    client = settings.POSTHOG_MW_CLIENT
 
-    # PostHog: the middleware already identified this request's context from the
-    # logged-in user, so a plain capture is attributed to them.
-    capture('dashboard_viewed', properties={
-        'is_staff': request.user.is_staff,
-    })
-
-    # PostHog: Check feature flag
-    show_new_feature = posthog.feature_enabled(
-        'new-dashboard-feature',
-        distinct_id=user_id,
-        person_properties={
-            'email': request.user.email,
+    # The middleware already identified this request context from the logged-in user.
+    if client:
+        client.capture('dashboard_viewed', properties={
             'is_staff': request.user.is_staff,
-        }
-    )
+        })
 
-    # PostHog: Get feature flag payload
-    feature_config = posthog.get_feature_flag_payload(
-        'new-dashboard-feature',
-        distinct_id=user_id,
-    )
+        show_new_feature = client.feature_enabled(
+            'new-dashboard-feature',
+            distinct_id=user_id,
+            person_properties={
+                'email': request.user.email,
+                'is_staff': request.user.is_staff,
+            },
+        )
+        feature_config = client.get_feature_flag_payload(
+            'new-dashboard-feature',
+            distinct_id=user_id,
+        )
+    else:
+        show_new_feature = False
+        feature_config = None
 
     context = {
         'show_new_feature': show_new_feature,
@@ -884,10 +919,11 @@ def consider_burrito_view(request):
     count = request.session.get('burrito_count', 0) + 1
     request.session['burrito_count'] = count
 
-    # PostHog: Track custom event
-    capture('burrito_considered', properties={
-        'total_considerations': count,
-    })
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        client.capture('burrito_considered', properties={
+            'total_considerations': count,
+        })
 
     return JsonResponse({
         'success': True,
@@ -898,10 +934,9 @@ def consider_burrito_view(request):
 @login_required
 def profile_view(request):
     """Profile page with error tracking demonstration"""
-    user_id = str(request.user.id)
-
-    # PostHog: Track profile view
-    capture('profile_viewed')
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        client.capture('profile_viewed')
 
     context = {
         'user': request.user,
@@ -914,9 +949,8 @@ def profile_view(request):
 @require_POST
 def trigger_error_view(request):
     """API endpoint that demonstrates error tracking"""
+    error_type = request.POST.get('error_type', 'generic')
     try:
-        error_type = request.POST.get('error_type', 'generic')
-
         if error_type == 'value':
             raise ValueError("Invalid value provided by user")
         elif error_type == 'key':
@@ -926,14 +960,13 @@ def trigger_error_view(request):
             raise Exception("Something went wrong!")
 
     except Exception as e:
-        # PostHog: Capture exception
-        posthog.capture_exception(e)
-
-        # PostHog: Track error trigger event
-        capture('error_triggered', properties={
-            'error_type': error_type,
-            'error_message': str(e),
-        })
+        client = settings.POSTHOG_MW_CLIENT
+        if client:
+            client.capture_exception(e)
+            client.capture('error_triggered', properties={
+                'error_type': error_type,
+                'error_message': str(e),
+            })
 
         return JsonResponse({
             'success': False,
@@ -947,29 +980,26 @@ def trigger_error_view(request):
 @login_required
 def group_analytics_view(request):
     """Example demonstrating group analytics"""
-    user_id = str(request.user.id)
-
-    # PostHog: Identify group
-    posthog.group_identify(
-        group_type='company',
-        group_key='acme-corp',
-        properties={
-            'name': 'Acme Corporation',
-            'plan': 'enterprise',
-            'employee_count': 150,
-        }
-    )
-
-    # PostHog: Capture event with group
-    capture(
-        'feature_used',
-        properties={
-            'feature_name': 'group_analytics',
-        },
-        groups={
-            'company': 'acme-corp',
-        }
-    )
+    client = settings.POSTHOG_MW_CLIENT
+    if client:
+        client.group_identify(
+            group_type='company',
+            group_key='acme-corp',
+            properties={
+                'name': 'Acme Corporation',
+                'plan': 'enterprise',
+                'employee_count': 150,
+            },
+        )
+        client.capture(
+            'feature_used',
+            properties={
+                'feature_name': 'group_analytics',
+            },
+            groups={
+                'company': 'acme-corp',
+            },
+        )
 
     return JsonResponse({
         'success': True,
@@ -1043,8 +1073,12 @@ application = get_asgi_application()
 ```py
 """Django settings for PostHog example project"""
 
+import atexit
+import logging
 import os
 from pathlib import Path
+
+from posthog import Posthog
 
 try:
     from dotenv import load_dotenv
@@ -1052,19 +1086,39 @@ try:
 except ImportError:
     pass
 
+logger = logging.getLogger(__name__)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-example-key-change-in-production')
 
 DEBUG = os.environ.get('DEBUG', 'True').lower() == 'true'
 
-ALLOWED_HOSTS = ['localhost', '127.0.0.1']
+ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
 
 
-# PostHog configuration
-POSTHOG_PROJECT_TOKEN = os.environ.get('POSTHOG_PROJECT_TOKEN', '<ph_project_token>')
+# Leave the token as None when unset rather than defaulting to a placeholder or empty key,
+# which would either send events to a bogus token or raise ValueError during client setup.
+POSTHOG_PROJECT_TOKEN = os.environ.get('POSTHOG_PROJECT_TOKEN')
 POSTHOG_HOST = os.environ.get('POSTHOG_HOST', 'https://us.i.posthog.com')
 POSTHOG_DISABLED = os.environ.get('POSTHOG_DISABLED', 'False').lower() == 'true'
+
+_posthog_token = (POSTHOG_PROJECT_TOKEN or '').strip()
+if not POSTHOG_DISABLED and _posthog_token:
+    POSTHOG_MW_CLIENT = Posthog(
+        _posthog_token,
+        host=POSTHOG_HOST,
+        enable_exception_autocapture=True,
+        debug=DEBUG,
+    )
+    atexit.register(POSTHOG_MW_CLIENT.shutdown)
+else:
+    POSTHOG_MW_CLIENT = None
+    if DEBUG and not POSTHOG_DISABLED:
+        logger.warning(
+            'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, '
+            'this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured'
+        )
 
 
 INSTALLED_APPS = [
@@ -1085,8 +1139,12 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'posthog.integrations.django.PosthogContextMiddleware',
 ]
+
+# Only install PosthogContextMiddleware when a configured client exists because
+# process_exception falls back to module-level posthog and raises ValueError when unconfigured.
+if POSTHOG_MW_CLIENT is not None:
+    MIDDLEWARE.append('posthog.integrations.django.PosthogContextMiddleware')
 
 ROOT_URLCONF = 'posthog_example.urls'
 

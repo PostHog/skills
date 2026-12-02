@@ -27,213 +27,195 @@ Run this command in your project directory to add PostHog to your Node.js projec
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog Node.js library using your package manager:
 
-    Install the PostHog Node.js library using your package manager:
+### npm
 
-    ### npm
+```bash
+npm install posthog-node@6
+```
 
-    ```bash
-    npm install posthog-node@6
-    ```
+### yarn
 
-    ### yarn
+```bash
+yarn add posthog-node@6
+```
 
-    ```bash
-    yarn add posthog-node@6
-    ```
+### pnpm
 
-    ### pnpm
+```bash
+pnpm add posthog-node@6
+```
 
-    ```bash
-    pnpm add posthog-node@6
-    ```
+### bun
 
-    ### bun
+```bash
+bun add posthog-node@6
+```
 
-    ```bash
-    bun add posthog-node@6
-    ```
+## Initialize PostHog
 
-2.  2
+Required
 
-    ## Initialize PostHog
+Initialize the PostHog client with your project token:
 
-    Required
+Node.js
 
-    Initialize the PostHog client with your project token:
+```javascript
+import { PostHog } from 'posthog-node'
 
-    Node.js
-
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    
-    const client = new PostHog(
-        '<ph_project_token>',
-        {
-            host: 'https://us.i.posthog.com'
-        }
-    )
-    ```
-
-3.  3
-
-    ## Send an event
-
-    Recommended
-
-    Once installed, you can manually send events to test your integration:
-
-    Node.js
-
-    ```javascript
-    client.capture({
-        distinctId: 'distinct_id_of_the_user',
-        event: 'event_name',
-        properties: {
-            property1: 'value',
-            property2: 'value',
-        },
-    })
-    
-    // The client sends events in batches. Call shutdown() before the process
-    // exits so that queued events are sent. In a long-running server, call it
-    // once when the server stops.
-    await client.shutdown()
-    ```
-
-4.  4
-
-    ## Evaluate boolean feature flags
-
-    Required
-
-    Check if a feature flag is enabled:
-
-    ```javascript
-    const flags = await client.evaluateFlags('distinct_id_of_your_user', { flagKeys: ['flag-key'] })
-    if (flags.isEnabled('flag-key')) {
-        // Your code if the flag is enabled
-        // Optional: fetch the payload
-        const matchedFlagPayload = flags.getFlagPayload('flag-key')
+const client = new PostHog(
+    '<ph_project_token>',
+    {
+        host: 'https://us.i.posthog.com'
     }
-    ```
+)
+```
 
-5.  5
+## Send an event
 
-    ## Evaluate multivariate feature flags
+Recommended
 
-    Optional
+Once installed, you can manually send events to test your integration:
 
-    For multivariate flags, check which variant the user has been assigned:
+Node.js
 
-    ```javascript
-    const flags = await client.evaluateFlags('distinct_id_of_your_user', { flagKeys: ['flag-key'] })
-    const enabledVariant = flags.getFlag('flag-key')
-    if (enabledVariant === 'variant-key') {  // replace 'variant-key' with the key of your variant
-        // Do something differently for this user
-        // Optional: fetch the payload
-        const matchedFlagPayload = flags.getFlagPayload('flag-key')
-    }
-    ```
+```javascript
+client.capture({
+    distinctId: 'distinct_id_of_the_user',
+    event: 'event_name',
+    properties: {
+        property1: 'value',
+        property2: 'value',
+    },
+})
 
-6.  6
+// The client sends events in batches. Call shutdown() before the process
+// exits so that queued events are sent. In a long-running server, call it
+// once when the server stops.
+await client.shutdown()
+```
 
-    ## Include feature flag information in events
+## Evaluate boolean feature flags
 
-    Required
+Required
 
-    If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
+Check if a feature flag is enabled:
 
-    **Note:** This step is only required for events captured using our server-side SDKs or API.
+```javascript
+const flags = await client.evaluateFlags('distinct_id_of_your_user', { flagKeys: ['flag-key'] })
+if (flags.isEnabled('flag-key')) {
+    // Your code if the flag is enabled
+    // Optional: fetch the payload
+    const matchedFlagPayload = flags.getFlagPayload('flag-key')
+}
+```
 
-    ## Set sendFeatureFlags (recommended)
+## Evaluate multivariate feature flags
 
-    Set `sendFeatureFlags` to `true` in your capture call:
+Optional
 
-    Node.js
+For multivariate flags, check which variant the user has been assigned:
 
-    ```javascript
-    client.capture({
-        distinctId: 'distinct_id_of_your_user',
-        event: 'event_name',
-        sendFeatureFlags: true,
-    })
-    ```
+```javascript
+const flags = await client.evaluateFlags('distinct_id_of_your_user', { flagKeys: ['flag-key'] })
+const enabledVariant = flags.getFlag('flag-key')
+if (enabledVariant === 'variant-key') {  // replace 'variant-key' with the key of your variant
+    // Do something differently for this user
+    // Optional: fetch the payload
+    const matchedFlagPayload = flags.getFlagPayload('flag-key')
+}
+```
 
-    ## Include $feature property
+## Include feature flag information in events
 
-    Include the `$feature/feature_flag_name` property in your event properties:
+Required
 
-    Node.js
+If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
 
-    ```javascript
-    client.capture({
-        distinctId: 'distinct_id_of_your_user',
-        event: 'event_name',
-        properties: {
-            '$feature/feature-flag-key': 'variant-key' // replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
+**Note:** This step is only required for events captured using our server-side SDKs or API.
+
+## Set sendFeatureFlags (recommended)
+
+Set `sendFeatureFlags` to `true` in your capture call:
+
+Node.js
+
+```javascript
+client.capture({
+    distinctId: 'distinct_id_of_your_user',
+    event: 'event_name',
+    sendFeatureFlags: true,
+})
+```
+
+## Include $feature property
+
+Include the `$feature/feature_flag_name` property in your event properties:
+
+Node.js
+
+```javascript
+client.capture({
+    distinctId: 'distinct_id_of_your_user',
+    event: 'event_name',
+    properties: {
+        '$feature/feature-flag-key': 'variant-key' // replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
+    },
+})
+```
+
+## Override server properties
+
+Optional
+
+Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
+
+```javascript
+const flags = await client.evaluateFlags(
+    'distinct_id_of_the_user',
+    {
+        personProperties: {
+            'property_name': 'value'
         },
-    })
-    ```
-
-7.  7
-
-    ## Override server properties
-
-    Optional
-
-    Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
-
-    ```javascript
-    const flags = await client.evaluateFlags(
-        'distinct_id_of_the_user',
-        {
-            personProperties: {
-                'property_name': 'value'
+        groups: {
+            "your_group_type": "your_group_id",
+            "another_group_type": "your_group_id",
+        },
+        groupProperties: {
+            'your_group_type': {
+                'group_property_name': 'value'
             },
-            groups: {
-                "your_group_type": "your_group_id",
-                "another_group_type": "your_group_id",
+            'another_group_type': {
+                'group_property_name': 'value'
             },
-            groupProperties: {
-                'your_group_type': {
-                    'group_property_name': 'value'
-                },
-                'another_group_type': {
-                    'group_property_name': 'value'
-                },
-            },
-            flagKeys: ['flag-key'],
-        }
-    )
-    const flagValue = flags.getFlag('flag-key')
-    ```
+        },
+        flagKeys: ['flag-key'],
+    }
+)
+const flagValue = flags.getFlag('flag-key')
+```
 
-8.  8
+## Running experiments
 
-    ## Running experiments
+Optional
 
-    Optional
+Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
 
-    Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
+## Next steps
 
-9.  9
+Recommended
 
-    ## Next steps
+Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
 
-    Recommended
-
-    Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
-
-    | Resource | Description |
-    | --- | --- |
-    | [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
-    | [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
-    | [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
-    | [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
-    | [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |
+| Resource | Description |
+| --- | --- |
+| [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
+| [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
+| [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
+| [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
+| [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |

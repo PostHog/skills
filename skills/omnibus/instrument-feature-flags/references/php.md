@@ -18,170 +18,152 @@ Canonical URL: https://posthog.com/docs/feature-flags/installation/php
 - [Running experiments](#running-experiments)
 - [Next steps](#next-steps)
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog PHP library using Composer:
 
-    Install the PostHog PHP library using Composer:
+Terminal
 
-    Terminal
+```bash
+composer require "posthog/posthog-php:^4.0"
+```
 
-    ```bash
-    composer require "posthog/posthog-php:^4.0"
-    ```
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Initialize the PostHog client with your project token and host:
 
-    Required
+PHP
 
-    Initialize the PostHog client with your project token and host:
+```php
+PostHog\PostHog::init(
+    '<ph_project_token>',
+    ['host' => 'https://us.i.posthog.com']
+);
+```
 
-    PHP
+## Send events
 
-    ```php
-    PostHog\PostHog::init(
-        '<ph_project_token>',
-        ['host' => 'https://us.i.posthog.com']
-    );
-    ```
+Recommended
 
-3.  3
+Once installed, you can manually send events to test your integration:
 
-    ## Send events
+PHP
 
-    Recommended
+```php
+PostHog::capture([
+    'distinctId' => 'test-user',
+    'event' => 'test-event',
+]);
+```
 
-    Once installed, you can manually send events to test your integration:
+## Evaluate boolean feature flags
 
-    PHP
+Required
 
-    ```php
-    PostHog::capture([
-        'distinctId' => 'test-user',
-        'event' => 'test-event',
-    ]);
-    ```
+Check if a feature flag is enabled:
 
-4.  4
+```php
+$isMyFlagEnabledForUser = PostHog::isFeatureEnabled('flag-key', 'distinct_id_of_your_user')
+if ($isMyFlagEnabledForUser) {
+    // Do something differently for this user
+}
+```
 
-    ## Evaluate boolean feature flags
+## Evaluate multivariate feature flags
 
-    Required
+Optional
 
-    Check if a feature flag is enabled:
+For multivariate flags, check which variant the user has been assigned:
 
-    ```php
-    $isMyFlagEnabledForUser = PostHog::isFeatureEnabled('flag-key', 'distinct_id_of_your_user')
-    if ($isMyFlagEnabledForUser) {
-        // Do something differently for this user
-    }
-    ```
+```php
+$enabledVariant = PostHog::getFeatureFlag('flag-key', 'distinct_id_of_your_user')
+if ($enabledVariant === 'variant-key') { # replace 'variant-key' with the key of your variant
+    # Do something differently for this user
+}
+```
 
-5.  5
+## Include feature flag information in events
 
-    ## Evaluate multivariate feature flags
+Required
 
-    Optional
+If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
 
-    For multivariate flags, check which variant the user has been assigned:
+**Note:** This step is only required for events captured using our server-side SDKs or API.
 
-    ```php
-    $enabledVariant = PostHog::getFeatureFlag('flag-key', 'distinct_id_of_your_user')
-    if ($enabledVariant === 'variant-key') { # replace 'variant-key' with the key of your variant
-        # Do something differently for this user
-    }
-    ```
+## Set send_feature_flags (recommended)
 
-6.  6
+Set `send_feature_flags` to `true` in your capture call:
 
-    ## Include feature flag information in events
+PHP
 
-    Required
+```php
+PostHog::capture(array(
+    'distinctId' => 'distinct_id_of_your_user',
+    'event' => 'event_name',
+    'send_feature_flags' => true
+));
+```
 
-    If you want to use your feature flag to breakdown or filter events in your insights, you'll need to include feature flag information in those events. This ensures that the feature flag value is attributed correctly to the event.
+## Include $feature property
 
-    **Note:** This step is only required for events captured using our server-side SDKs or API.
+Include the `$feature/feature_flag_name` property in your event properties:
 
-    ## Set send_feature_flags (recommended)
+PHP
 
-    Set `send_feature_flags` to `true` in your capture call:
-
-    PHP
-
-    ```php
-    PostHog::capture(array(
-        'distinctId' => 'distinct_id_of_your_user',
-        'event' => 'event_name',
-        'send_feature_flags' => true
-    ));
-    ```
-
-    ## Include $feature property
-
-    Include the `$feature/feature_flag_name` property in your event properties:
-
-    PHP
-
-    ```php
-    PostHog::capture(array(
-        'distinctId' => 'distinct_id_of_your_user',
-        'event' => 'event_name',
-        'properties' => array(
-            '$feature/feature-flag-key' => 'variant-key' // replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
-        )
-    ));
-    ```
-
-7.  7
-
-    ## Override server properties
-
-    Optional
-
-    Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
-
-    ```php
-    PostHog::getFeatureFlag(
-        'flag-key',
-        'distinct_id_of_the_user',
-        [
-            'your_group_type' => 'your_group_id',
-            'another_group_type' => 'your_group_id'
-        ], // groups
-        ['property_name' => 'value'], // person properties
-        [
-            'your_group_type' => ['group_property_name' => 'value'],
-            'another_group_type' => ['group_property_name' => 'value']
-        ], // group properties
-        false, // onlyEvaluateLocally, Optional. Defaults to false.
-        true // sendFeatureFlagEvents
+```php
+PostHog::capture(array(
+    'distinctId' => 'distinct_id_of_your_user',
+    'event' => 'event_name',
+    'properties' => array(
+        '$feature/feature-flag-key' => 'variant-key' // replace feature-flag-key with your flag key. Replace 'variant-key' with the key of your variant
     )
-    ```
+));
+```
 
-8.  8
+## Override server properties
 
-    ## Running experiments
+Optional
 
-    Optional
+Sometimes, you may want to evaluate feature flags using properties that haven't been ingested yet, or were set incorrectly earlier. You can provide properties to evaluate the flag with:
 
-    Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
+```php
+PostHog::getFeatureFlag(
+    'flag-key',
+    'distinct_id_of_the_user',
+    [
+        'your_group_type' => 'your_group_id',
+        'another_group_type' => 'your_group_id'
+    ], // groups
+    ['property_name' => 'value'], // person properties
+    [
+        'your_group_type' => ['group_property_name' => 'value'],
+        'another_group_type' => ['group_property_name' => 'value']
+    ], // group properties
+    false, // onlyEvaluateLocally, Optional. Defaults to false.
+    true // sendFeatureFlagEvents
+)
+```
 
-9.  9
+## Running experiments
 
-    ## Next steps
+Optional
 
-    Recommended
+Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
 
-    Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
+## Next steps
 
-    | Resource | Description |
-    | --- | --- |
-    | [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
-    | [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
-    | [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
-    | [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
-    | [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |
+Recommended
+
+Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
+
+| Resource | Description |
+| --- | --- |
+| [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
+| [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
+| [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
+| [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
+| [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |

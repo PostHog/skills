@@ -7,6 +7,7 @@ description: >-
   installed.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog error tracking

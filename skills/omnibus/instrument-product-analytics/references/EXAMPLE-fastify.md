@@ -13,13 +13,13 @@ A small Fastify 5 API ("burrito app") that shows how to integrate PostHog with `
 
 ## Features
 
-- **Plugin**: one PostHog client per process, decorated onto the app as `app.posthog`
+- **Plugin**: one PostHog client per process (or `null` when unconfigured), decorated onto the app as `app.posthog`
 - **Request context**: an `onRequest` hook runs each request inside `posthog.withContext`, so captures carry the visitor
 - **Graceful shutdown**: an `onClose` hook flushes queued events when the app closes
-- **User identification**: `POST /login` identifies the user once with their own id
-- **Signed-out visitors**: a random id kept in a cookie for the visit, with the `process_person_profile: false` option
+- **User identification**: `POST /login` validates input and identifies the user with a stable UUID
+- **Signed-out visitors**: a per-visit cookie UUID with the `process_person_profile: false` option
 - **Event capture**: `POST /burrito` sends `burrito_considered`
-- **Feature flags**: `GET /dashboard` evaluates `new-dashboard-feature`
+- **Feature flags**: `GET /dashboard` evaluates `new-dashboard-feature` with safe fallback
 - **Error tracking**: `setErrorHandler` captures 5xx errors (`GET /profile` throws one)
 
 ## Getting started
@@ -36,7 +36,7 @@ pnpm install
 cp .env.example .env
 ```
 
-Set `POSTHOG_PROJECT_TOKEN` to your project token. Set `POSTHOG_HOST` to `https://eu.i.posthog.com` for an EU project. If the token is missing the app still boots, logs a warning outside production, and sends nothing.
+Set `POSTHOG_PROJECT_TOKEN` to your project token. Set `POSTHOG_HOST` to `https://eu.i.posthog.com` for an EU project. When the token is missing, `app.posthog` is `null`, a warning is logged once outside production, and the app still boots and handles requests cleanly.
 
 ### 3. Run the app
 
@@ -70,15 +70,20 @@ src/
 ### Plugin with request context
 
 ```typescript
-const posthog = new PostHog(token ?? '', {
+const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
+if (!token) {
+  app.decorate('posthog', null)
+  return
+}
+
+const posthog = new PostHog(token, {
   host: process.env.POSTHOG_HOST || 'https://us.i.posthog.com',
   enableExceptionAutocapture: true,
-  disabled: !token,
 })
 
 app.decorate('posthog', posthog)
 
-// Keep this hook callback-based: done() inside withContext continues the request in that context.
+// Keep this hook callback-based so done() inside withContext continues the request in that context.
 app.addHook('onRequest', (request, reply, done) => {
   posthog.withContext({ distinctId, properties, options }, done, { fresh: true })
 })
@@ -91,7 +96,7 @@ Register the auth plugin first so `request.user` is set before this hook reads i
 ```typescript
 app.setErrorHandler((error, request, reply) => {
   if (statusCode >= 500) {
-    posthog.captureException(error, { properties: { $response_status_code: statusCode } })
+    app.posthog?.captureException(error, { properties: { $response_status_code: statusCode } })
   }
   reply.code(statusCode).send({ error: 'Internal server error' })
 })
@@ -105,10 +110,10 @@ app.addHook('onClose', async () => {
 
 ```typescript
 // The distinct id and request properties come from the context.
-app.posthog.capture({ event: 'burrito_considered' })
+app.posthog?.capture({ event: 'burrito_considered', properties: { source: 'api' } })
 
-const flags = await app.posthog.evaluateFlags()
-flags.isEnabled('new-dashboard-feature')
+const flags = await app.posthog?.evaluateFlags()
+const newDashboard = flags?.isEnabled('new-dashboard-feature') ?? false
 ```
 
 ## Reverse proxy
@@ -126,7 +131,7 @@ This is a server-only app, so it does not need a reverse proxy. A proxy only hel
 
 ```example
 # PostHog configuration
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -201,30 +206,52 @@ import { PostHog } from 'posthog-node'
 
 declare module 'fastify' {
   interface FastifyInstance {
-    posthog: PostHog
+    posthog: PostHog | null
   }
 }
 
 export default fp(async (app) => {
-  const token = process.env.POSTHOG_PROJECT_TOKEN
+  // Fastify handles route errors itself, so exception autocapture never sees them.
+  // Register this handler unconditionally so error responses stay consistent even
+  // when PostHog is unconfigured.
+  app.setErrorHandler((error: Error & { status?: number; statusCode?: number }, request, reply) => {
+    const statusCode = error.status ?? error.statusCode ?? (reply.statusCode >= 400 ? reply.statusCode : 500)
 
-  if (!token && process.env.NODE_ENV !== 'production') {
-    app.log.warn(
-      'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
-    )
+    if (statusCode >= 500) {
+      app.posthog?.captureException(error, {
+        properties: {
+          $response_status_code: statusCode,
+          $request_path: request.routeOptions.url,
+        },
+      })
+    }
+
+    reply.code(statusCode).send({ error: statusCode >= 500 ? 'Internal server error' : error.message })
+  })
+
+  // Decorate null when POSTHOG_PROJECT_TOKEN is unset rather than passing an empty
+  // string with disabled set to true, and skip request context and shutdown hooks.
+  const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
+
+  if (!token) {
+    if (process.env.NODE_ENV !== 'production') {
+      app.log.warn(
+        'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
+      )
+    }
+    app.decorate('posthog', null)
+    return
   }
 
-  // One client per process. Without a token it is disabled and capture calls are no-ops.
-  const posthog = new PostHog(token ?? '', {
+  const posthog = new PostHog(token, {
     host: process.env.POSTHOG_HOST || 'https://us.i.posthog.com',
     enableExceptionAutocapture: true,
-    disabled: !token,
   })
 
   app.decorate('posthog', posthog)
 
   // Everything captured while handling a request carries the visitor's identity.
-  // Keep this hook callback-based: calling done() inside withContext continues
+  // Keep this hook callback-based so calling done() inside withContext continues
   // the request in that context.
   app.addHook('onRequest', (request, reply, done) => {
     let distinctId = request.user?.id
@@ -235,7 +262,8 @@ export default fp(async (app) => {
     let options: { process_person_profile?: boolean } = {}
 
     if (!distinctId) {
-      // Signed-out visitors get a random id for the visit and no person profile.
+      // Signed-out visitors get a per-visit cookie UUID with person profile
+      // creation disabled instead of sharing a literal anonymous string.
       distinctId = request.cookies.visit_id
       if (!distinctId) {
         distinctId = randomUUID()
@@ -245,22 +273,6 @@ export default fp(async (app) => {
     }
 
     posthog.withContext({ distinctId, properties, options }, done, { fresh: true })
-  })
-
-  // Fastify handles route errors itself, so exception autocapture never sees them.
-  app.setErrorHandler((error: Error & { status?: number; statusCode?: number }, request, reply) => {
-    const statusCode = error.status ?? error.statusCode ?? (reply.statusCode >= 400 ? reply.statusCode : 500)
-
-    if (statusCode >= 500) {
-      posthog.captureException(error, {
-        properties: {
-          $response_status_code: statusCode,
-          $request_path: request.routeOptions.url,
-        },
-      })
-    }
-
-    reply.code(statusCode).send({ error: statusCode >= 500 ? 'Internal server error' : error.message })
   })
 
   // app.close() runs this and waits for buffered events to be sent.
@@ -284,11 +296,13 @@ const routes: FastifyPluginAsync = async (app) => {
     user: request.user ?? null,
   }))
 
-  // User identification: identify once, on login, with the app's own user id.
+  // User identification: identify on login with the app's stable user UUID.
   app.post<{ Body: { username?: string } }>(
     '/login',
     { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (request, reply) => {
+      // Reject blank usernames before creating a session, identifying, or capturing
+      // so missing identity never falls back to a placeholder user.
       const username = request.body?.username?.trim()
       if (!username) {
         return reply.code(400).send({ error: 'username is required' })
@@ -297,32 +311,49 @@ const routes: FastifyPluginAsync = async (app) => {
       const { user, sessionId } = app.auth.login(username)
       reply.setCookie('session', sessionId, { httpOnly: true, sameSite: 'lax', path: '/' })
 
-      app.posthog.identify({
+      app.posthog?.identify({
         distinctId: user.id,
         properties: { username: user.username },
       })
+      app.posthog?.capture({
+        distinctId: user.id,
+        event: 'user_logged_in',
+        properties: { login_method: 'username' },
+      })
 
       return { user }
-    }
+    },
   )
 
   app.post('/logout', async (request, reply) => {
+    if (request.user) {
+      app.posthog?.capture({
+        distinctId: request.user.id,
+        event: 'user_logged_out',
+      })
+    }
     app.auth.logout(request.cookies.session)
     return reply.clearCookie('session', { path: '/' }).code(204).send()
   })
 
   // Custom event. The distinct id comes from the request context.
   app.post('/burrito', async () => {
-    app.posthog.capture({ event: 'burrito_considered', properties: { source: 'api' } })
+    app.posthog?.capture({ event: 'burrito_considered', properties: { source: 'api' } })
 
     return { considered: true }
   })
 
   // Feature flag.
   app.get('/dashboard', async () => {
-    const flags = await app.posthog.evaluateFlags()
+    let newDashboard = false
+    try {
+      const flags = await app.posthog?.evaluateFlags()
+      newDashboard = flags?.isEnabled('new-dashboard-feature') ?? false
+    } catch (error) {
+      app.log.warn({ err: error }, 'Feature flag evaluation failed')
+    }
 
-    return { newDashboard: flags.isEnabled('new-dashboard-feature') }
+    return { newDashboard }
   })
 
   // Error tracking: the error handler in plugins/posthog.ts captures this.

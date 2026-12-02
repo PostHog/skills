@@ -15,112 +15,102 @@ Canonical URL: https://posthog.com/docs/distributed-tracing/installation/ruby
 - [Test your setup](#test-your-setup)
 - [Next steps](#next-steps)
 
-1.  1
+## Install OpenTelemetry packages
 
-    ## Install OpenTelemetry packages
+Required
 
-    Required
+For the complete SDK reference, see the [OpenTelemetry Ruby docs](https://opentelemetry.io/docs/languages/ruby/).
 
-    For the complete SDK reference, see the [OpenTelemetry Ruby docs](https://opentelemetry.io/docs/languages/ruby/).
+Add the SDK and OTLP exporter to your `Gemfile`:
 
-    Add the SDK and OTLP exporter to your `Gemfile`:
+```ruby
+gem 'opentelemetry-sdk'
+gem 'opentelemetry-exporter-otlp'
+```
 
-    ```ruby
-    gem 'opentelemetry-sdk'
-    gem 'opentelemetry-exporter-otlp'
-    ```
+Then run `bundle install`. The `opentelemetry-exporter-otlp` gem exports over OTLP HTTP/protobuf.
 
-    Then run `bundle install`. The `opentelemetry-exporter-otlp` gem exports over OTLP HTTP/protobuf.
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate trace requests. This is the same token you use for capturing events with the PostHog SDK.
+You can find your project token in [Project settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Configure the SDK
 
-    You can find your project token in [Project settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
 
-    ## Configure the SDK
+```ruby
+require 'opentelemetry/sdk'
+require 'opentelemetry/exporter/otlp'
 
-    Required
-
-    Set up the OpenTelemetry SDK to export spans to PostHog over OTLP HTTP.
-
-    ```ruby
-    require 'opentelemetry/sdk'
-    require 'opentelemetry/exporter/otlp'
-    
-    OpenTelemetry::SDK.configure do |c|
-      c.service_name = 'my-service'
-      c.add_span_processor(
-        OpenTelemetry::SDK::Trace::Export::BatchSpanProcessor.new(
-          OpenTelemetry::Exporter::OTLP::Exporter.new(
-            endpoint: 'https://us.i.posthog.com/i/v1/traces',
-            headers: { 'Authorization' => 'Bearer <ph_project_token>' }
-          )
-        )
+OpenTelemetry::SDK.configure do |c|
+  c.service_name = 'my-service'
+  c.add_span_processor(
+    OpenTelemetry::SDK::Trace::Export::BatchSpanProcessor.new(
+      OpenTelemetry::Exporter::OTLP::Exporter.new(
+        endpoint: 'https://us.i.posthog.com/i/v1/traces',
+        headers: { 'Authorization' => 'Bearer <ph_project_token>' }
       )
-    end
-    ```
+    )
+  )
+end
+```
 
-    Alternatively, configure the exporter with environment variables and use a bare `OpenTelemetry::SDK.configure`:
+Alternatively, configure the exporter with environment variables and use a bare `OpenTelemetry::SDK.configure`:
 
-    ```bash
-    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
-    OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
-    OTEL_SERVICE_NAME="my-service"
-    ```
+```bash
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT="https://us.i.posthog.com/i/v1/traces"
+OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer <ph_project_token>"
+OTEL_SERVICE_NAME="my-service"
+```
 
-    > **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
+> **Note:** Pass the full `/i/v1/traces` path to the traces endpoint. Don't use the base `OTEL_EXPORTER_OTLP_ENDPOINT` variable, which appends its own `/v1/traces`.
 
-4.  4
+## Create spans
 
-    ## Create spans
+Required
 
-    Required
+Wrap the operations you want to measure in spans, and attach attributes for context.
 
-    Wrap the operations you want to measure in spans, and attach attributes for context.
+```ruby
+tracer = OpenTelemetry.tracer_provider.tracer('my-app')
 
-    ```ruby
-    tracer = OpenTelemetry.tracer_provider.tracer('my-app')
-    
-    tracer.in_span('process-order') do |span|
-      span.set_attribute('order.id', order_id)
-      # ... do work ...
-    end
-    ```
+tracer.in_span('process-order') do |span|
+  span.set_attribute('order.id', order_id)
+  # ... do work ...
+end
+```
 
-5.  5
+## Test your setup
 
-    ## Test your setup
+Recommended
 
-    Recommended
+Once everything is configured, confirm spans are reaching PostHog:
 
-    Once everything is configured, confirm spans are reaching PostHog:
+1.  Run your application and trigger the instrumented code
+2.  Open the PostHog Tracing interface
+3.  Confirm your spans and traces appear
 
-    1.  Run your application and trigger the instrumented code
-    2.  Open the PostHog Tracing interface
-    3.  Confirm your spans and traces appear
+[View your traces in PostHog](https://app.posthog.com/tracing)
 
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+## Next steps
 
-7.  ## Next steps
+Checkpoint
 
-    Checkpoint
+*What you can do with your traces*
 
-    *What you can do with your traces*
+| Action | Description |
+| --- | --- |
+| **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
+| **Explore traces** | Read a trace as a waterfall to see where time goes |
+| **Filter spans** | Narrow down by service, status, duration, and attributes |
+| **Propagate context** | Pass trace context across services so spans join the same trace |
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need distributed tracing](https://posthog.com/docs/distributed-tracing/basics.md)** | What a trace shows you that nothing else does |
-    | **Explore traces** | Read a trace as a waterfall to see where time goes |
-    | **Filter spans** | Narrow down by service, status, duration, and attributes |
-    | **Propagate context** | Pass trace context across services so spans join the same trace |
-
-    [View your traces in PostHog](https://app.posthog.com/tracing)
+[View your traces in PostHog](https://app.posthog.com/tracing)

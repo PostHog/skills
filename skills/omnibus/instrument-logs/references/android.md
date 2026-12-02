@@ -22,192 +22,180 @@ The PostHog Android SDK has built-in support for capturing structured Logs from 
 
 > **Minimum version:** `com.posthog:posthog-android@3.46.0` or later. Bump the dependency in your `build.gradle` (or `build.gradle.kts`) and re-sync. Versions before 3.72.0 take `apiKey` instead of `projectToken`.
 
-1.  1
+## Install posthog-android
 
-    ## Install posthog-android
+Required
 
-    Required
+If you haven't installed `posthog-android` yet, follow the [Android SDK installation guide](https://posthog.com/docs/libraries/android.md#getting-started).
 
-    If you haven't installed `posthog-android` yet, follow the [Android SDK installation guide](https://posthog.com/docs/libraries/android.md#getting-started).
+## Configure logs in your PostHogAndroidConfig
 
-2.  2
+Required
 
-    ## Configure logs in your PostHogAndroidConfig
+Configure Logs through `config.logs` before calling `PostHogAndroid.setup(...)`. All fields are optional; defaults are tuned for mobile (cellular bandwidth, battery, app lifecycle).
 
-    Required
+```kotlin
+val config = PostHogAndroidConfig(
+    projectToken = "<ph_project_token>",
+    host = "https://us.i.posthog.com",
+).apply {
+    logs.serviceName = "my-app"        // OTLP service.name – shown in the Logs UI
+    logs.environment = "production"    // OTLP deployment.environment
+    logs.serviceVersion = "1.2.3"      // OTLP service.version
+}
+```
 
-    Configure Logs through `config.logs` before calling `PostHogAndroid.setup(...)`. All fields are optional; defaults are tuned for mobile (cellular bandwidth, battery, app lifecycle).
+These resource attributes are captured at `setup(...)` and apply to every batch. Mutating `config.logs.serviceName`, `environment`, `serviceVersion`, or `resourceAttributes` after setup has no effect.
 
-    ```kotlin
-    val config = PostHogAndroidConfig(
-        projectToken = "<ph_project_token>",
-        host = "https://us.i.posthog.com",
-    ).apply {
-        logs.serviceName = "my-app"        // OTLP service.name – shown in the Logs UI
-        logs.environment = "production"    // OTLP deployment.environment
-        logs.serviceVersion = "1.2.3"      // OTLP service.version
-    }
-    ```
+## Capture logs
 
-    These resource attributes are captured at `setup(...)` and apply to every batch. Mutating `config.logs.serviceName`, `environment`, `serviceVersion`, or `resourceAttributes` after setup has no effect.
+Required
 
-3.  3
+Use `PostHog.logger` for the per-level convenience API.
 
-    ## Capture logs
+```kotlin
+import com.posthog.PostHog
+import com.posthog.logs.PostHogLogSeverity
 
-    Required
+// Per-level convenience methods
+PostHog.logger.info("checkout completed", mapOf("order_id" to "ord_789", "amount_cents" to 4999))
+PostHog.logger.warn("payment retry", mapOf("attempt" to 2))
+PostHog.logger.error("payment failed", mapOf("code" to "E001"))
 
-    Use `PostHog.logger` for the per-level convenience API.
+// Generic entry point for a runtime severity (e.g. mapping a Timber priority)
+PostHog.logger.log("rendered cart", severity = PostHogLogSeverity.DEBUG)
+```
 
-    ```kotlin
-    import com.posthog.PostHog
-    import com.posthog.logs.PostHogLogSeverity
-    
-    // Per-level convenience methods
-    PostHog.logger.info("checkout completed", mapOf("order_id" to "ord_789", "amount_cents" to 4999))
-    PostHog.logger.warn("payment retry", mapOf("attempt" to 2))
-    PostHog.logger.error("payment failed", mapOf("code" to "E001"))
-    
-    // Generic entry point for a runtime severity (e.g. mapping a Timber priority)
-    PostHog.logger.log("rendered cart", severity = PostHogLogSeverity.DEBUG)
-    ```
+Available severity levels: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`.
 
-    Available severity levels: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`.
+If you need W3C trace correlation, call `PostHog.captureLog(...)` directly and pass `traceId`, `spanId`, and `traceFlags`.
 
-    If you need W3C trace correlation, call `PostHog.captureLog(...)` directly and pass `traceId`, `spanId`, and `traceFlags`.
+```kotlin
+PostHog.captureLog(
+    "payment failed",
+    severity = PostHogLogSeverity.ERROR,
+    attributes = mapOf("code" to "PAY_3001"),
+    traceId = "4bf92f3577b34da6a3ce929d0e0e4736",
+    spanId = "00f067aa0ba902b7",
+    traceFlags = 0x01,
+)
+```
 
-    ```kotlin
-    PostHog.captureLog(
-        "payment failed",
-        severity = PostHogLogSeverity.ERROR,
-        attributes = mapOf("code" to "PAY_3001"),
-        traceId = "4bf92f3577b34da6a3ce929d0e0e4736",
-        spanId = "00f067aa0ba902b7",
-        traceFlags = 0x01,
-    )
-    ```
+Records are buffered, batched, persisted to disk, and flushed automatically – every 30 seconds, when the buffer hits the threshold, when the app moves to the background, or on `PostHog.flush()`. `flush()` drains events, Session Replay, and Logs together.
 
-    Records are buffered, batched, persisted to disk, and flushed automatically – every 30 seconds, when the buffer hits the threshold, when the app moves to the background, or on `PostHog.flush()`. `flush()` drains events, Session Replay, and Logs together.
+Each record is automatically tagged with the current distinct ID, session ID, current screen, app foreground/background state, and active Feature Flags at the moment of capture.
 
-    Each record is automatically tagged with the current distinct ID, session ID, current screen, app foreground/background state, and active Feature Flags at the moment of capture.
+From Java:
 
-    From Java:
+```java
+import com.posthog.PostHog;
+import com.posthog.logs.PostHogLogSeverity;
 
-    ```java
-    import com.posthog.PostHog;
-    import com.posthog.logs.PostHogLogSeverity;
-    
-    import java.util.Map;
-    
-    PostHog.Companion.getLogger().info("checkout opened", null);
-    PostHog.Companion.getLogger().error(
-        "payment failed",
-        Map.of("amount_cents", 1999, "currency", "USD")
-    );
-    ```
+import java.util.Map;
 
-4.  4
+PostHog.Companion.getLogger().info("checkout opened", null);
+PostHog.Companion.getLogger().error(
+    "payment failed",
+    Map.of("amount_cents", 1999, "currency", "USD")
+);
+```
 
-    ## Test your setup
+## Test your setup
 
-    Recommended
+Recommended
 
-    1.  Capture a test log from your app:
-
-        ```kotlin
-        PostHog.logger.info("hello from Android")
-        PostHog.flush()
-        ```
-
-    2.  Open the [PostHog Logs UI](https://app.posthog.com/logs).
-    3.  Filter by `service.name = 'my-app'` (or whatever value you set above).
-
-    You should see your record arrive within a few seconds.
-
-    [View your Logs in PostHog](https://app.posthog.com/logs)
-
-5.  5
-
-    ## Tune buffering, rate cap, and resource attributes
-
-    Optional
-
-    The `logs` config has knobs for high-volume apps:
+1.  Capture a test log from your app:
 
     ```kotlin
-    val config = PostHogAndroidConfig(projectToken = "<ph_project_token>").apply {
-        logs.serviceName = "my-app"
-        logs.flushIntervalSeconds = 5            // default 30
-        logs.maxBufferSize = 200                 // default 1000
-        logs.maxBatchSize = 50                   // default 50
-        logs.flushAt = 20                        // default 20
-        logs.rateCapMaxLogs = 5000               // default 500
-        logs.rateCapWindowSeconds = 60           // default 10
-        logs.resourceAttributes = mapOf("host.name" to "device-01")
-    }
-    PostHogAndroid.setup(this, config)
+    PostHog.logger.info("hello from Android")
+    PostHog.flush()
     ```
 
-    Full configuration reference:
+2.  Open the [PostHog Logs UI](https://app.posthog.com/logs).
+3.  Filter by `service.name = 'my-app'` (or whatever value you set above).
 
-    | Field | Default | What it does |
-    | --- | --- | --- |
-    | `serviceName` | app package id | OTLP `service.name` resource attribute |
-    | `serviceVersion` | `BuildConfig.VERSION_NAME` | OTLP `service.version` resource attribute |
-    | `environment` | `null` | OTLP `deployment.environment` resource attribute |
-    | `resourceAttributes` | `{}` | Extra OTLP resource attributes (SDK keys win on collision) |
-    | `flushIntervalSeconds` | `30` | Periodic flush interval |
-    | `flushAt` | `20` | Buffer threshold that triggers an automatic flush |
-    | `maxBatchSize` | `50` | Max records per outbound POST (halved on 413) |
-    | `maxBufferSize` | `1000` | Max records held on disk before FIFO eviction |
-    | `rateCapMaxLogs` | `500` | Max records per `rateCapWindowSeconds` window. Set to `0` to disable. |
-    | `rateCapWindowSeconds` | `10` | Rate-cap tumbling window length |
+You should see your record arrive within a few seconds.
 
-    `serviceName`, `serviceVersion`, `environment`, `resourceAttributes`, `flushAt`, and `maxBatchSize` are captured at `setup(...)`; mutating them later has no effect. `flushIntervalSeconds`, `maxBufferSize`, and rate-cap fields are re-read at runtime. Defaults are tuned for cellular-aware mobile apps. Raise `rateCapMaxLogs` and `maxBufferSize` for high-volume scenarios.
+[View your Logs in PostHog](https://app.posthog.com/logs)
 
-6.  6
+## Tune buffering, rate cap, and resource attributes
 
-    ## Filter or redact with beforeSend
+Optional
 
-    Optional
+The `logs` config has knobs for high-volume apps:
 
-    `beforeSend` runs synchronously before the rate cap, so dropped records don't consume the per-window budget. Use it for redaction, sampling, or filtering by level. Each hook receives an immutable `PostHogLogRecord` and returns either a (possibly modified) record or `null` to drop it.
+```kotlin
+val config = PostHogAndroidConfig(projectToken = "<ph_project_token>").apply {
+    logs.serviceName = "my-app"
+    logs.flushIntervalSeconds = 5            // default 30
+    logs.maxBufferSize = 200                 // default 1000
+    logs.maxBatchSize = 50                   // default 50
+    logs.flushAt = 20                        // default 20
+    logs.rateCapMaxLogs = 5000               // default 500
+    logs.rateCapWindowSeconds = 60           // default 10
+    logs.resourceAttributes = mapOf("host.name" to "device-01")
+}
+PostHogAndroid.setup(this, config)
+```
 
-    ```kotlin
-    config.logs.addBeforeSend { record ->
-        // Drop debug logs in production
-        if (record.level == PostHogLogSeverity.DEBUG) return@addBeforeSend null
-    
-        // Redact secrets in the body
-        record.copy(body = record.body.replace(Regex("api_key=\\S+"), "api_key=[REDACTED]"))
-    }
-    ```
+Full configuration reference:
 
-    Call `addBeforeSend` multiple times to compose a chain – hooks are evaluated left-to-right (registration order). Returning `null` from any hook short-circuits and drops the record. A hook that throws is treated the same as returning `null` (the record is dropped, the exception is logged via the SDK's internal debug logger). Returning a record with a blank body also drops the record.
+| Field | Default | What it does |
+| --- | --- | --- |
+| `serviceName` | app package id | OTLP `service.name` resource attribute |
+| `serviceVersion` | `BuildConfig.VERSION_NAME` | OTLP `service.version` resource attribute |
+| `environment` | `null` | OTLP `deployment.environment` resource attribute |
+| `resourceAttributes` | `{}` | Extra OTLP resource attributes (SDK keys win on collision) |
+| `flushIntervalSeconds` | `30` | Periodic flush interval |
+| `flushAt` | `20` | Buffer threshold that triggers an automatic flush |
+| `maxBatchSize` | `50` | Max records per outbound POST (halved on 413) |
+| `maxBufferSize` | `1000` | Max records held on disk before FIFO eviction |
+| `rateCapMaxLogs` | `500` | Max records per `rateCapWindowSeconds` window. Set to `0` to disable. |
+| `rateCapWindowSeconds` | `10` | Rate-cap tumbling window length |
 
-    `addBeforeSend` and `removeBeforeSend` are live – added or removed hooks take effect on the next `captureLog` call.
+`serviceName`, `serviceVersion`, `environment`, `resourceAttributes`, `flushAt`, and `maxBatchSize` are captured at `setup(...)`; mutating them later has no effect. `flushIntervalSeconds`, `maxBufferSize`, and rate-cap fields are re-read at runtime. Defaults are tuned for cellular-aware mobile apps. Raise `rateCapMaxLogs` and `maxBufferSize` for high-volume scenarios.
 
-    From Java, register a `PostHogBeforeSendLog` SAM:
+## Filter or redact with beforeSend
 
-    ```java
-    config.getLogs().addBeforeSend(record ->
-        record.getBody().contains("secret") ? null : record
-    );
-    ```
+Optional
 
-8.  ## Next steps
+`beforeSend` runs synchronously before the rate cap, so dropped records don't consume the per-window budget. Use it for redaction, sampling, or filtering by level. Each hook receives an immutable `PostHogLogRecord` and returns either a (possibly modified) record or `null` to drop it.
 
-    Checkpoint
+```kotlin
+config.logs.addBeforeSend { record ->
+    // Drop debug logs in production
+    if (record.level == PostHogLogSeverity.DEBUG) return@addBeforeSend null
 
-    *What you can do with your logs*
+    // Redact secrets in the body
+    record.copy(body = record.body.replace(Regex("api_key=\\S+"), "api_key=[REDACTED]"))
+}
+```
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+Call `addBeforeSend` multiple times to compose a chain – hooks are evaluated left-to-right (registration order). Returning `null` from any hook short-circuits and drops the record. A hook that throws is treated the same as returning `null` (the record is dropped, the exception is logged via the SDK's internal debug logger). Returning a record with a blank body also drops the record.
 
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+`addBeforeSend` and `removeBeforeSend` are live – added or removed hooks take effect on the next `captureLog` call.
+
+From Java, register a `PostHogBeforeSendLog` SAM:
+
+```java
+config.getLogs().addBeforeSend(record ->
+    record.getBody().contains("secret") ? null : record
+);
+```
+
+## Next steps
+
+Checkpoint
+
+*What you can do with your logs*
+
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

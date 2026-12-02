@@ -24,161 +24,149 @@ Run this command in your project directory to add PostHog to your React Native p
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog React Native library and its dependencies:
 
-    Install the PostHog React Native library and its dependencies:
+### Expo
 
-    ### Expo
+```bash
+npx expo install posthog-react-native expo-file-system expo-application expo-device expo-localization
+```
 
-    ```bash
-    npx expo install posthog-react-native expo-file-system expo-application expo-device expo-localization
-    ```
+### yarn
 
-    ### yarn
+```bash
+yarn add posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
 
-    ```bash
-    yarn add posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
-    
-    # for iOS
-    cd ios && pod install
-    ```
+# for iOS
+cd ios && pod install
+```
 
-    ### npm
+### npm
 
-    ```bash
-    npm i -s posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
-    
-    # for iOS
-    cd ios && pod install
-    ```
+```bash
+npm i -s posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
 
-2.  2
+# for iOS
+cd ios && pod install
+```
 
-    ## Configure PostHog
+## Configure PostHog
 
-    Required
+Required
 
-    PostHog is most easily used via the `PostHogProvider` component. Wrap your app with the provider:
+PostHog is most easily used via the `PostHogProvider` component. Wrap your app with the provider:
 
-    App.tsx
+App.tsx
 
-    ```jsx
-    import { PostHogProvider } from 'posthog-react-native'
-    
-    export function MyApp() {
-        return (
-            <PostHogProvider
-                apiKey="<ph_project_token>"
-                options={{
-                    host: "https://us.i.posthog.com",
-                }}
-            >
-                <RestOfApp />
-            </PostHogProvider>
-        )
+```jsx
+import { PostHogProvider } from 'posthog-react-native'
+
+export function MyApp() {
+    return (
+        <PostHogProvider
+            apiKey="<ph_project_token>"
+            options={{
+                host: "https://us.i.posthog.com",
+            }}
+        >
+            <RestOfApp />
+        </PostHogProvider>
+    )
+}
+```
+
+## Send events
+
+Recommended
+
+Once installed, PostHog will automatically start capturing events. You can also manually send events using the `usePostHog` hook:
+
+Component.tsx
+
+```jsx
+import { usePostHog } from 'posthog-react-native'
+
+function MyComponent() {
+    const posthog = usePostHog()
+
+    const handlePress = () => {
+        posthog.capture('button_pressed', {
+            button_name: 'signup'
+        })
     }
-    ```
 
-3.  3
+    return <Button onPress={handlePress} title="Sign Up" />
+}
+```
 
-    ## Send events
+## Use feature flags
 
-    Recommended
+Required
 
-    Once installed, PostHog will automatically start capturing events. You can also manually send events using the `usePostHog` hook:
+PostHog makes it easy to use feature flags in your React Native app. Use `isFeatureEnabled` on the client (or `useFeatureFlagEnabled` in React components) for boolean flags:
 
-    Component.tsx
+Component.tsx
 
-    ```jsx
-    import { usePostHog } from 'posthog-react-native'
-    
-    function MyComponent() {
-        const posthog = usePostHog()
-    
-        const handlePress = () => {
-            posthog.capture('button_pressed', {
-                button_name: 'signup'
-            })
-        }
-    
-        return <Button onPress={handlePress} title="Sign Up" />
+```jsx
+import { usePostHog } from 'posthog-react-native'
+
+function MyComponent() {
+    const posthog = usePostHog()
+    const isMyFlagEnabled = posthog.isFeatureEnabled('flag-key')
+
+    if (isMyFlagEnabled) {
+        // Do something differently for this user
+        // Optional: fetch the payload
+        const matchedFlagPayload = posthog.getFeatureFlagResult('flag-key')?.payload
     }
-    ```
 
-4.  4
+    return <View>...</View>
+}
+```
 
-    ## Use feature flags
+### Multivariate flags
 
-    Required
+For multivariate flags, use `getFeatureFlag`:
 
-    PostHog makes it easy to use feature flags in your React Native app. Use `isFeatureEnabled` on the client (or `useFeatureFlagEnabled` in React components) for boolean flags:
+Component.tsx
 
-    Component.tsx
+```jsx
+import { usePostHog } from 'posthog-react-native'
 
-    ```jsx
-    import { usePostHog } from 'posthog-react-native'
-    
-    function MyComponent() {
-        const posthog = usePostHog()
-        const isMyFlagEnabled = posthog.isFeatureEnabled('flag-key')
-    
-        if (isMyFlagEnabled) {
-            // Do something differently for this user
-            // Optional: fetch the payload
-            const matchedFlagPayload = posthog.getFeatureFlagResult('flag-key')?.payload
-        }
-    
-        return <View>...</View>
+function MyComponent() {
+    const posthog = usePostHog()
+    const enabledVariant = posthog.getFeatureFlag('flag-key')
+
+    if (enabledVariant === 'variant-key') { // replace 'variant-key' with the key of your variant
+        // Do something differently for this user
+        // Optional: fetch the payload
+        const matchedFlagPayload = posthog.getFeatureFlagResult('flag-key')?.payload
     }
-    ```
 
-    ### Multivariate flags
+    return <View>...</View>
+}
+```
 
-    For multivariate flags, use `getFeatureFlag`:
+## Running experiments
 
-    Component.tsx
+Optional
 
-    ```jsx
-    import { usePostHog } from 'posthog-react-native'
-    
-    function MyComponent() {
-        const posthog = usePostHog()
-        const enabledVariant = posthog.getFeatureFlag('flag-key')
-    
-        if (enabledVariant === 'variant-key') { // replace 'variant-key' with the key of your variant
-            // Do something differently for this user
-            // Optional: fetch the payload
-            const matchedFlagPayload = posthog.getFeatureFlagResult('flag-key')?.payload
-        }
-    
-        return <View>...</View>
-    }
-    ```
+Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
 
-5.  5
+## Next steps
 
-    ## Running experiments
+Recommended
 
-    Optional
+Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
 
-    Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
-
-6.  6
-
-    ## Next steps
-
-    Recommended
-
-    Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
-
-    | Resource | Description |
-    | --- | --- |
-    | [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
-    | [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
-    | [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
-    | [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
-    | [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |
+| Resource | Description |
+| --- | --- |
+| [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
+| [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
+| [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
+| [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
+| [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |

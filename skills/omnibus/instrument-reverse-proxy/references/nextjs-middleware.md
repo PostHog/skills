@@ -67,235 +67,227 @@ This guide works with any Next.js project using the app router or pages router. 
 
 ## Setup
 
-1.  1
+## Create the proxy file
 
-    ## Create the proxy file
+Create a file named `proxy.js` (or `proxy.ts` for TypeScript) in your project root, at the same level as your `app` or `pages` folder:
 
-    Create a file named `proxy.js` (or `proxy.ts` for TypeScript) in your project root, at the same level as your `app` or `pages` folder:
+### US
 
-    ### US
+```javascript
+import { NextResponse } from 'next/server'
 
-    ```javascript
-    import { NextResponse } from 'next/server'
-    
-    export function proxy(request) {
-      const url = request.nextUrl.clone()
-      const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
-        ? 'us-assets.i.posthog.com'
-        : 'us.i.posthog.com'
-    
-      const requestHeaders = new Headers(request.headers)
-      requestHeaders.set('host', hostname)
-      // Remove cookies before forwarding to PostHog
-      requestHeaders.delete('cookie')
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
-        requestHeaders.delete('authorization')
-      }
-    
-      url.protocol = 'https'
-      url.hostname = hostname
-      url.port = '443'
-      url.pathname = url.pathname.replace(/^\/yourpath/, '')
-    
-      return NextResponse.rewrite(url, {
-        request: { headers: requestHeaders },
-      })
-    }
-    
-    export const config = {
-      matcher: '/yourpath/:path*',
-    }
-    ```
+export function proxy(request) {
+  const url = request.nextUrl.clone()
+  const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
+    ? 'us-assets.i.posthog.com'
+    : 'us.i.posthog.com'
 
-    ### EU
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('host', hostname)
+  // Remove cookies before forwarding to PostHog
+  requestHeaders.delete('cookie')
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
+    requestHeaders.delete('authorization')
+  }
 
-    ```javascript
-    import { NextResponse } from 'next/server'
-    
-    export function proxy(request) {
-      const url = request.nextUrl.clone()
-      const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
-        ? 'eu-assets.i.posthog.com'
-        : 'eu.i.posthog.com'
-    
-      const requestHeaders = new Headers(request.headers)
-      requestHeaders.set('host', hostname)
-      // Remove cookies before forwarding to PostHog
-      requestHeaders.delete('cookie')
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
-        requestHeaders.delete('authorization')
-      }
-    
-      url.protocol = 'https'
-      url.hostname = hostname
-      url.port = '443'
-      url.pathname = url.pathname.replace(/^\/yourpath/, '')
-    
-      return NextResponse.rewrite(url, {
-        request: { headers: requestHeaders },
-      })
-    }
-    
-    export const config = {
-      matcher: '/yourpath/:path*',
-    }
-    ```
+  url.protocol = 'https'
+  url.hostname = hostname
+  url.port = '443'
+  url.pathname = url.pathname.replace(/^\/yourpath/, '')
 
-    **Using Next.js 15 or earlier? Use middleware.js instead**
+  return NextResponse.rewrite(url, {
+    request: { headers: requestHeaders },
+  })
+}
 
-    ### US
+export const config = {
+  matcher: '/yourpath/:path*',
+}
+```
 
-    ```javascript
-    import { NextResponse } from 'next/server'
-    
-    export function middleware(request) {
-      const url = request.nextUrl.clone()
-      const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
-        ? 'us-assets.i.posthog.com'
-        : 'us.i.posthog.com'
-    
-      const requestHeaders = new Headers(request.headers)
-      requestHeaders.set('host', hostname)
-      // Remove cookies before forwarding to PostHog
-      requestHeaders.delete('cookie')
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
-        requestHeaders.delete('authorization')
-      }
-    
-      url.protocol = 'https'
-      url.hostname = hostname
-      url.port = '443'
-      url.pathname = url.pathname.replace(/^\/yourpath/, '')
-    
-      return NextResponse.rewrite(url, {
-        request: { headers: requestHeaders },
-      })
-    }
-    
-    export const config = {
-      matcher: '/yourpath/:path*',
-    }
-    ```
+### EU
 
-    ### EU
+```javascript
+import { NextResponse } from 'next/server'
 
-    ```javascript
-    import { NextResponse } from 'next/server'
-    
-    export function middleware(request) {
-      const url = request.nextUrl.clone()
-      const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
-        ? 'eu-assets.i.posthog.com'
-        : 'eu.i.posthog.com'
-    
-      const requestHeaders = new Headers(request.headers)
-      requestHeaders.set('host', hostname)
-      // Remove cookies before forwarding to PostHog
-      requestHeaders.delete('cookie')
-      // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-      // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-      if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
-        requestHeaders.delete('authorization')
-      }
-    
-      url.protocol = 'https'
-      url.hostname = hostname
-      url.port = '443'
-      url.pathname = url.pathname.replace(/^\/yourpath/, '')
-    
-      return NextResponse.rewrite(url, {
-        request: { headers: requestHeaders },
-      })
-    }
-    
-    export const config = {
-      matcher: '/yourpath/:path*',
-    }
-    ```
+export function proxy(request) {
+  const url = request.nextUrl.clone()
+  const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
+    ? 'eu-assets.i.posthog.com'
+    : 'eu.i.posthog.com'
 
-    The only differences are the filename (`middleware.js`) and the exported function name (`middleware` instead of `proxy`).
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('host', hostname)
+  // Remove cookies before forwarding to PostHog
+  requestHeaders.delete('cookie')
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
+    requestHeaders.delete('authorization')
+  }
 
-    The proxy does the following:
+  url.protocol = 'https'
+  url.hostname = hostname
+  url.port = '443'
+  url.pathname = url.pathname.replace(/^\/yourpath/, '')
 
-    -   The `matcher` config tells Next.js to only run this proxy for requests starting with `/yourpath`
-    -   It determines which PostHog host to use: the assets host for `/static/*` and `/array/*` requests (so that cache headers are preserved), the main host for everything else
-    -   It sets the `host` header so PostHog knows how to route the request. Without this, you'll get 401 errors.
-    -   It rewrites the URL to PostHog's domain and strips the `/yourpath` prefix
-    -   It removes cookies and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the proxy forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
-    -   It passes the headers as `request: { headers }`, so Next.js applies them to the request it forwards to PostHog
+  return NextResponse.rewrite(url, {
+    request: { headers: requestHeaders },
+  })
+}
 
-    See [Next.js proxy documentation](https://nextjs.org/docs/app/api-reference/file-conventions/proxy) for more details.
+export const config = {
+  matcher: '/yourpath/:path*',
+}
+```
 
-2.  2
+**Using Next.js 15 or earlier? Use middleware.js instead**
 
-    ## Configure trailing slash handling
+### US
 
-    Add `skipTrailingSlashRedirect` to your `next.config.js`:
+```javascript
+import { NextResponse } from 'next/server'
 
-    ```javascript
-    // next.config.js
-    const nextConfig = {
-      skipTrailingSlashRedirect: true,
-    }
-    
-    module.exports = nextConfig
-    ```
+export function middleware(request) {
+  const url = request.nextUrl.clone()
+  const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
+    ? 'us-assets.i.posthog.com'
+    : 'us.i.posthog.com'
 
-    PostHog API paths end with a slash, such as `/e/` and `/flags/`. Without this setting, Next.js answers these requests with a `308` redirect to the same path without the slash. Browsers follow the redirect, so events still arrive, but each request takes an extra round trip.
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('host', hostname)
+  // Remove cookies before forwarding to PostHog
+  requestHeaders.delete('cookie')
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
+    requestHeaders.delete('authorization')
+  }
 
-3.  3
+  url.protocol = 'https'
+  url.hostname = hostname
+  url.port = '443'
+  url.pathname = url.pathname.replace(/^\/yourpath/, '')
 
-    ## Update your PostHog SDK
+  return NextResponse.rewrite(url, {
+    request: { headers: requestHeaders },
+  })
+}
 
-    In your application code, update your PostHog initialization to use your proxy path:
+export const config = {
+  matcher: '/yourpath/:path*',
+}
+```
 
-    ### US
+### EU
 
-    ```javascript
-    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
-      api_host: '/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
+```javascript
+import { NextResponse } from 'next/server'
 
-    ### EU
+export function middleware(request) {
+  const url = request.nextUrl.clone()
+  const hostname = url.pathname.startsWith('/yourpath/static/') || url.pathname.startsWith('/yourpath/array/')
+    ? 'eu-assets.i.posthog.com'
+    : 'eu.i.posthog.com'
 
-    ```javascript
-    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
-      api_host: '/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
+  const requestHeaders = new Headers(request.headers)
+  requestHeaders.set('host', hostname)
+  // Remove cookies before forwarding to PostHog
+  requestHeaders.delete('cookie')
+  // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+  // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+  if (!/^Bearer ph[csx]_/.test(requestHeaders.get('authorization') ?? '')) {
+    requestHeaders.delete('authorization')
+  }
 
-    The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+  url.protocol = 'https'
+  url.hostname = hostname
+  url.port = '443'
+  url.pathname = url.pathname.replace(/^\/yourpath/, '')
 
-4.  4
+  return NextResponse.rewrite(url, {
+    request: { headers: requestHeaders },
+  })
+}
 
-    ## Deploy your changes
+export const config = {
+  matcher: '/yourpath/:path*',
+}
+```
 
-    Commit and push your changes. The proxy activates once deployed.
+The only differences are the filename (`middleware.js`) and the exported function name (`middleware` instead of `proxy`).
 
-    In development, restart your dev server after creating the proxy file. Next.js doesn't hot-reload proxy changes.
+The proxy does the following:
 
-5.  ## Verify your setup
+-   The `matcher` config tells Next.js to only run this proxy for requests starting with `/yourpath`
+-   It determines which PostHog host to use: the assets host for `/static/*` and `/array/*` requests (so that cache headers are preserved), the main host for everything else
+-   It sets the `host` header so PostHog knows how to route the request. Without this, you'll get 401 errors.
+-   It rewrites the URL to PostHog's domain and strips the `/yourpath` prefix
+-   It removes cookies and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the proxy forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
+-   It passes the headers as `request: { headers }`, so Next.js applies them to the request it forwards to PostHog
 
-    Checkpoint
+See [Next.js proxy documentation](https://nextjs.org/docs/app/api-reference/file-conventions/proxy) for more details.
 
-    Confirm events are flowing through your proxy:
+## Configure trailing slash handling
 
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Navigate to your site or trigger an event
-    3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
-    4.  Verify the response status is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+Add `skipTrailingSlashRedirect` to your `next.config.js`:
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+```javascript
+// next.config.js
+const nextConfig = {
+  skipTrailingSlashRedirect: true,
+}
+
+module.exports = nextConfig
+```
+
+PostHog API paths end with a slash, such as `/e/` and `/flags/`. Without this setting, Next.js answers these requests with a `308` redirect to the same path without the slash. Browsers follow the redirect, so events still arrive, but each request takes an extra round trip.
+
+## Update your PostHog SDK
+
+In your application code, update your PostHog initialization to use your proxy path:
+
+### US
+
+```javascript
+posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
+  api_host: '/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN, {
+  api_host: '/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+The `api_host` tells the SDK where to send events. Using a relative path ensures requests go to your domain. The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+
+## Deploy your changes
+
+Commit and push your changes. The proxy activates once deployed.
+
+In development, restart your dev server after creating the proxy file. Next.js doesn't hot-reload proxy changes.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Navigate to your site or trigger an event
+3.  Look for requests to your domain with your proxy path (e.g., `yourdomain.com/yourpath`)
+4.  Verify the response status is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear in your activity feed
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 **Cookies being forwarded to PostHog**
 

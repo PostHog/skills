@@ -28,216 +28,202 @@ Run this command in your project directory to add PostHog to your Python project
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog Python library using pip:
 
-    Install the PostHog Python library using pip:
+Terminal
 
-    Terminal
+```bash
+pip install posthog~=8.0
+```
 
-    ```bash
-    pip install posthog~=8.0
-    ```
+## Initialize PostHog
 
-2.  2
+Required
 
-    ## Initialize PostHog
+Initialize the PostHog client with your project token and host from your project settings:
 
-    Required
+Python
 
-    Initialize the PostHog client with your project token and host from your project settings:
+```python
+from posthog import Posthog
 
-    Python
+posthog = Posthog(
+    project_api_key='<ph_project_token>',
+    host='https://us.i.posthog.com'
+)
+```
 
-    ```python
-    from posthog import Posthog
-    
-    posthog = Posthog(
-        project_api_key='<ph_project_token>',
-        host='https://us.i.posthog.com'
-    )
-    ```
+**Django integration**
 
-    **Django integration**
+If you're using Django, check out our [Django integration](https://posthog.com/docs/libraries/django.md) for automatic request tracking.
 
-    If you're using Django, check out our [Django integration](https://posthog.com/docs/libraries/django.md) for automatic request tracking.
+## Send events
 
-3.  3
+Recommended
 
-    ## Send events
+Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
 
-    Recommended
+Capture custom events by calling the `capture` method with an event name and properties:
 
-    Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
+Python
 
-    Capture custom events by calling the `capture` method with an event name and properties:
+```python
+import posthog
+posthog.capture('user_signed_up', distinct_id='user_123', properties={'example_property': 'example_value'})
+```
 
-    Python
+## Verify PostHog is initialized
 
-    ```python
-    import posthog
-    posthog.capture('user_signed_up', distinct_id='user_123', properties={'example_property': 'example_value'})
-    ```
+Recommended
 
-4.  ## Verify PostHog is initialized
+Before proceeding, enable debug and call `posthog.capture('test_event')` to make sure you can capture events.
 
-    Recommended
+## Setting up exception autocapture
 
-    Before proceeding, enable debug and call `posthog.capture('test_event')` to make sure you can capture events.
+Recommended
 
-5.  4
+Exception autocapture can be enabled during initialization of the PostHog client to automatically capture any unhandled exceptions thrown by your Python application. It works by setting Python's built-in exception hooks, such as `sys.excepthook` and `threading.excepthook`.
 
-    ## Setting up exception autocapture
+Python
 
-    Recommended
+```python
+from posthog import Posthog
+posthog = Posthog("<ph_project_token>", enable_exception_autocapture=True, ...)
+```
 
-    Exception autocapture can be enabled during initialization of the PostHog client to automatically capture any unhandled exceptions thrown by your Python application. It works by setting Python's built-in exception hooks, such as `sys.excepthook` and `threading.excepthook`.
+We recommend setting up and using [contexts](https://posthog.com/docs/libraries/python.md#posthognew_context) so that exceptions automatically include distinct IDs, session IDs, and other properties you can set up with tags.
 
-    Python
+You can also enable [code variables capture](https://posthog.com/docs/error-tracking/code-variables/python.md) to automatically capture the state of local variables when exceptions occur, giving you a debugger-like view of your application.
 
-    ```python
-    from posthog import Posthog
-    posthog = Posthog("<ph_project_token>", enable_exception_autocapture=True, ...)
-    ```
+## Manually capturing exceptions
 
-    We recommend setting up and using [contexts](https://posthog.com/docs/libraries/python.md#posthognew_context) so that exceptions automatically include distinct IDs, session IDs, and other properties you can set up with tags.
+Optional
 
-    You can also enable [code variables capture](https://posthog.com/docs/error-tracking/code-variables/python.md) to automatically capture the state of local variables when exceptions occur, giving you a debugger-like view of your application.
+For exceptions handled by your application that you would still like sent to PostHog, you can manually call the capture method:
 
-6.  5
+Python
 
-    ## Manually capturing exceptions
+```python
+posthog.capture_exception(e, distinct_id="user_distinct_id", properties=additional_properties)
+```
 
-    Optional
+You can find a full example of all of this in our [Python (and Flask) error tracking tutorial](https://posthog.com/tutorials/python-error-tracking.md).
 
-    For exceptions handled by your application that you would still like sent to PostHog, you can manually call the capture method:
+## Framework-specific exception capture
 
-    Python
+Recommended
 
-    ```python
-    posthog.capture_exception(e, distinct_id="user_distinct_id", properties=additional_properties)
-    ```
+Web frameworks catch exceptions raised in your routes and turn them into error responses, so these exceptions never reach the hooks that exception autocapture uses. The Python SDK includes integrations for Django, Flask, and ASGI frameworks such as FastAPI. They capture these exceptions and add request properties to every event captured during a request. The Flask, ASGI, and Django REST Framework integrations require version `7.69.0` or later of the Python SDK.
 
-    You can find a full example of all of this in our [Python (and Flask) error tracking tutorial](https://posthog.com/tutorials/python-error-tracking.md).
+## Django
 
-7.  6
+Add the Django middleware to your settings. It wraps each request in a [context](https://posthog.com/docs/libraries/python.md#posthognew_context) and captures exceptions raised by your views.
 
-    ## Framework-specific exception capture
+The middleware sends exceptions through the global `posthog` client. When you create your own client with `Posthog(...)`, set it as `POSTHOG_MW_CLIENT`. Otherwise the middleware sends exceptions to the unconfigured global client, and they don't reach PostHog:
 
-    Recommended
+settings.py
 
-    Web frameworks catch exceptions raised in your routes and turn them into error responses, so these exceptions never reach the hooks that exception autocapture uses. The Python SDK includes integrations for Django, Flask, and ASGI frameworks such as FastAPI. They capture these exceptions and add request properties to every event captured during a request. The Flask, ASGI, and Django REST Framework integrations require version `7.69.0` or later of the Python SDK.
+```python
+from posthog import Posthog
 
-    ## Django
+POSTHOG_MW_CLIENT = Posthog(
+    '<ph_project_token>',
+    host='https://us.i.posthog.com',
+    enable_exception_autocapture=True,
+)
 
-    Add the Django middleware to your settings. It wraps each request in a [context](https://posthog.com/docs/libraries/python.md#posthognew_context) and captures exceptions raised by your views.
+MIDDLEWARE = [
+    # ... other middleware
+    'posthog.integrations.django.PosthogContextMiddleware',
+]
+```
 
-    The middleware sends exceptions through the global `posthog` client. When you create your own client with `Posthog(...)`, set it as `POSTHOG_MW_CLIENT`. Otherwise the middleware sends exceptions to the unconfigured global client, and they don't reach PostHog:
+If you configure the global client instead, with `posthog.api_key` and `posthog.host`, leave `POSTHOG_MW_CLIENT` unset.
 
-    settings.py
+Django REST Framework converts exceptions into error responses before the middleware sees them. If you use it, also add the DRF exception handler:
 
-    ```python
-    from posthog import Posthog
-    
-    POSTHOG_MW_CLIENT = Posthog(
-        '<ph_project_token>',
-        host='https://us.i.posthog.com',
-        enable_exception_autocapture=True,
-    )
-    
-    MIDDLEWARE = [
-        # ... other middleware
-        'posthog.integrations.django.PosthogContextMiddleware',
-    ]
-    ```
+settings.py
 
-    If you configure the global client instead, with `posthog.api_key` and `posthog.host`, leave `POSTHOG_MW_CLIENT` unset.
+```python
+REST_FRAMEWORK = {
+    # ... other DRF settings
+    'EXCEPTION_HANDLER': 'posthog.integrations.drf.exception_handler',
+}
+```
 
-    Django REST Framework converts exceptions into error responses before the middleware sees them. If you use it, also add the DRF exception handler:
+Set `POSTHOG_MW_CAPTURE_EXCEPTIONS = False` to keep the request context without exception capture. See the [Django integration docs](https://posthog.com/docs/libraries/django.md#exception-capture) for all settings.
 
-    settings.py
+## Flask
 
-    ```python
-    REST_FRAMEWORK = {
-        # ... other DRF settings
-        'EXCEPTION_HANDLER': 'posthog.integrations.drf.exception_handler',
-    }
-    ```
+Register the Flask integration with your app and your client. It captures unhandled exceptions raised by your routes:
 
-    Set `POSTHOG_MW_CAPTURE_EXCEPTIONS = False` to keep the request context without exception capture. See the [Django integration docs](https://posthog.com/docs/libraries/django.md#exception-capture) for all settings.
+Python
 
-    ## Flask
+```python
+from flask import Flask
+from posthog import Posthog
+from posthog.integrations.flask import PosthogFlaskIntegration
 
-    Register the Flask integration with your app and your client. It captures unhandled exceptions raised by your routes:
+app = Flask(__name__)
+posthog = Posthog(
+    '<ph_project_token>',
+    host='https://us.i.posthog.com',
+    enable_exception_autocapture=True,
+)
 
-    Python
+PosthogFlaskIntegration(app, client=posthog)
+```
 
-    ```python
-    from flask import Flask
-    from posthog import Posthog
-    from posthog.integrations.flask import PosthogFlaskIntegration
-    
-    app = Flask(__name__)
-    posthog = Posthog(
-        '<ph_project_token>',
-        host='https://us.i.posthog.com',
-        enable_exception_autocapture=True,
-    )
-    
-    PosthogFlaskIntegration(app, client=posthog)
-    ```
+The integration doesn't capture expected HTTP exceptions, such as `404 Not Found`, or exceptions that your own error handlers consume. To report an exception that you handle, call `posthog.capture_exception(e)` in the handler. See the [Flask integration docs](https://posthog.com/docs/libraries/flask.md#error-tracking).
 
-    The integration doesn't capture expected HTTP exceptions, such as `404 Not Found`, or exceptions that your own error handlers consume. To report an exception that you handle, call `posthog.capture_exception(e)` in the handler. See the [Flask integration docs](https://posthog.com/docs/libraries/flask.md#error-tracking).
+## FastAPI
 
-    ## FastAPI
+Add the ASGI middleware to your app. It captures exceptions that escape your routes. It works the same way for Starlette, Litestar, and other ASGI frameworks:
 
-    Add the ASGI middleware to your app. It captures exceptions that escape your routes. It works the same way for Starlette, Litestar, and other ASGI frameworks:
+Python
 
-    Python
+```python
+from fastapi import FastAPI
+from posthog import Posthog
+from posthog.integrations.asgi import PosthogASGIMiddleware
 
-    ```python
-    from fastapi import FastAPI
-    from posthog import Posthog
-    from posthog.integrations.asgi import PosthogASGIMiddleware
-    
-    posthog = Posthog(
-        '<ph_project_token>',
-        host='https://us.i.posthog.com',
-        enable_exception_autocapture=True,
-    )
-    
-    app = FastAPI()
-    app.add_middleware(PosthogASGIMiddleware, client=posthog)
-    ```
+posthog = Posthog(
+    '<ph_project_token>',
+    host='https://us.i.posthog.com',
+    enable_exception_autocapture=True,
+)
 
-    The middleware still captures an exception that an `@app.exception_handler(Exception)` catch-all handles. A handler for a specific exception class, such as `@app.exception_handler(ValueError)`, turns that exception into a response before the middleware sees it. To report those exceptions, call `posthog.capture_exception(exc)` in the handler. See the [ASGI middleware docs](https://posthog.com/docs/libraries/python.md#posthogintegrationsasgiposthogasgimiddleware).
+app = FastAPI()
+app.add_middleware(PosthogASGIMiddleware, client=posthog)
+```
 
-8.  ## Verify error tracking
+The middleware still captures an exception that an `@app.exception_handler(Exception)` catch-all handles. A handler for a specific exception class, such as `@app.exception_handler(ValueError)`, turns that exception into a response before the middleware sees it. To report those exceptions, call `posthog.capture_exception(exc)` in the handler. See the [ASGI middleware docs](https://posthog.com/docs/libraries/python.md#posthogintegrationsasgiposthogasgimiddleware).
 
-    Recommended
+## Verify error tracking
 
-    *Confirm events are being sent to PostHog*
+Recommended
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+*Confirm events are being sent to PostHog*
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-9.  7
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    ## Link releases
+## Link releases
 
-    Optional
+Optional
 
-    Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
+Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
 
-    Let's continue to the next section.
+Let's continue to the next section.
 
-    [Link releases](https://posthog.com/docs/error-tracking/link-releases/python.md)
+[Link releases](https://posthog.com/docs/error-tracking/link-releases/python.md)
 
 ## Web framework integrations
 

@@ -16,7 +16,7 @@ This is a [Next.js](https://nextjs.org) Pages Router example demonstrating PostH
 - **Product Analytics**: Track user events and behaviors
 - **Session Replay**: Record and replay user sessions
 - **Error Tracking**: Capture and track errors
-- **User Authentication**: Demo login system with PostHog user identification
+- **User Authentication**: Demo login system with PostHog user identification and session restore
 - **Server-side & Client-side Tracking**: Examples of both tracking methods
 - **Reverse Proxy**: PostHog ingestion through Next.js rewrites
 
@@ -32,14 +32,14 @@ pnpm install
 
 ### 2. Configure Environment Variables
 
-Create a `.env.local` file in the root directory:
+Copy `.env.example` to `.env.local` in the root directory and fill in your PostHog project token:
 
 ```bash
-NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=
 NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings). `.env.example` lists the variable names. If the token is missing, the app still builds and runs, and logs a warning in development instead of initializing PostHog.
+Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings). `.env.example` lists the variable names. If the token is missing, the app still builds and runs, and logs an error in development instead of initializing PostHog.
 
 ### 3. Run the Development Server
 
@@ -83,7 +83,8 @@ instrumentation-client.ts    # Client-side PostHog initialization
 ```typescript
 import posthog from "posthog-js"
 
-const token = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+const rawToken = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+const token = rawToken?.trim()
 
 if (token) {
   posthog.init(token, {
@@ -94,24 +95,33 @@ if (token) {
     debug: process.env.NODE_ENV === "development",
   });
 } else if (process.env.NODE_ENV === "development") {
-  console.warn("NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is not set. PostHog is disabled.")
+  console.error("NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured")
 }
 ```
 
-### User identification (AuthContext.tsx)
+### User identification and logout (AuthContext.tsx)
+
+Identify with the user's stable UUID on login and when restoring a persisted session on reload, keep `username` in person properties rather than `capture()` event properties, and capture `user_logged_out` before calling `reset()`:
 
 ```typescript
-posthog.identify(username, {
-  username: username,
+posthog.identify(user.id, {
+  username: user.username,
 });
+
+posthog.capture('user_logged_in', {
+  login_method: 'username',
+});
+
+// On logout from an authenticated session, capture before reset()
+posthog.capture('user_logged_out');
+posthog.reset();
 ```
 
 ### Event tracking (burrito.tsx)
 
 ```typescript
 posthog.capture('burrito_considered', {
-  total_considerations: count,
-  username: username,
+  total_considerations: nextCount,
 });
 ```
 
@@ -126,10 +136,14 @@ posthog.captureException(error);
 ```typescript
 const posthog = getPostHogClient();
 posthog?.capture({
-  distinctId: username,
+  distinctId: user.id,
   event: 'server_login',
-  properties: { ... }
+  properties: {
+    isNewUser,
+    source: 'api',
+  },
 });
+await posthog?.flush().catch(() => {});
 ```
 
 ## Reverse proxy
@@ -168,7 +182,7 @@ Check out the [Next.js deployment documentation](https://nextjs.org/docs/pages/b
 ```example
 # PostHog Configuration
 # Get your PostHog project token from: https://app.posthog.com/project/settings
-NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=
 # NEXT_PUBLIC_POSTHOG_HOST=https://eu.i.posthog.com
 NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
@@ -181,7 +195,9 @@ NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```ts
 import posthog from "posthog-js"
 
-const token = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+// Leave missing tokens unset and leave the client uninitialized rather than passing an empty or placeholder key.
+const rawToken = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+const token = rawToken?.trim()
 
 if (token) {
   posthog.init(token, {
@@ -195,10 +211,10 @@ if (token) {
     debug: process.env.NODE_ENV === "development",
   });
 } else if (process.env.NODE_ENV === "development") {
-  console.warn("NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is not set. PostHog is disabled.")
+  console.error("NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured")
 }
 
-//IMPORTANT: Never combine this approach with other client-side PostHog initialization approaches, especially components like a PostHogProvider. instrumentation-client.ts is the correct solution for initializating client-side PostHog in Next.js 15.3+ apps.
+// Keep client-side PostHog initialization in instrumentation-client.ts for Next.js 15.3+ apps instead of duplicating it in a provider component.
 
 ```
 
@@ -287,16 +303,18 @@ export default function Header() {
 ## src/contexts/AuthContext.tsx
 
 ```tsx
-import { createContext, useContext, useState, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import posthog from 'posthog-js';
 
 interface User {
+  id: string;
   username: string;
   burritoConsiderations: number;
 }
 
 interface AuthContextType {
   user: User | null;
+  isReady: boolean;
   login: (username: string, password: string) => Promise<boolean>;
   logout: () => void;
   incrementBurritoConsiderations: () => void;
@@ -307,49 +325,77 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const users: Map<string, User> = new Map();
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  // Use lazy initializer to read from localStorage only once on mount
-  const [user, setUser] = useState<User | null>(() => {
-    if (typeof window === 'undefined') return null;
+  const [user, setUser] = useState<User | null>(null);
+  const [isReady, setIsReady] = useState(false);
 
-    const storedUsername = localStorage.getItem('currentUser');
-    if (storedUsername) {
-      const existingUser = users.get(storedUsername);
-      if (existingUser) {
-        return existingUser;
+  useEffect(() => {
+    const raw = localStorage.getItem('currentUser');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Partial<User>;
+        // Only restore and re-identify when a complete persisted user record with a stable id is present.
+        if (
+          typeof parsed?.id === 'string' &&
+          parsed.id &&
+          typeof parsed?.username === 'string' &&
+          parsed.username.trim()
+        ) {
+          const restoredUser: User = {
+            id: parsed.id,
+            username: parsed.username.trim(),
+            burritoConsiderations:
+              typeof parsed.burritoConsiderations === 'number'
+                ? parsed.burritoConsiderations
+                : 0,
+          };
+          users.set(restoredUser.username, restoredUser);
+          setUser(restoredUser);
+          posthog.identify(restoredUser.id, {
+            username: restoredUser.username,
+          });
+        } else {
+          localStorage.removeItem('currentUser');
+        }
+      } catch {
+        localStorage.removeItem('currentUser');
       }
     }
-    return null;
-  });
+    setIsReady(true);
+  }, []);
 
   const login = async (username: string, password: string): Promise<boolean> => {
+    const trimmedUsername = username.trim();
+    // Reject blank credentials before calling the login endpoint or PostHog.
+    if (!trimmedUsername || !password) {
+      return false;
+    }
+
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username: trimmedUsername, password }),
       });
 
       if (response.ok) {
         const { user: userData } = await response.json();
 
-        // Get or create user in local map
-        let localUser = users.get(username);
+        let localUser = users.get(trimmedUsername);
         if (!localUser) {
           localUser = userData as User;
-          users.set(username, localUser);
+          users.set(trimmedUsername, localUser);
         }
 
         setUser(localUser);
-        localStorage.setItem('currentUser', username);
+        localStorage.setItem('currentUser', JSON.stringify(localUser));
 
-        // Identify user in PostHog using username as distinct ID
-        posthog.identify(username, {
-          username: username,
+        posthog.identify(localUser.id, {
+          username: localUser.username,
         });
 
-        // Capture login event
+        // Omit username and other PII from event properties. Send only safe non-PII login context.
         posthog.capture('user_logged_in', {
-          username: username,
+          login_method: 'username',
         });
 
         return true;
@@ -362,7 +408,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    // Capture logout event before resetting
+    // Only capture logout and reset PostHog when signing out of an authenticated session.
+    if (!user) return;
+
     posthog.capture('user_logged_out');
     posthog.reset();
 
@@ -372,14 +420,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const incrementBurritoConsiderations = () => {
     if (user) {
-      user.burritoConsiderations++;
-      users.set(user.username, user);
-      setUser({ ...user });
+      const updatedUser: User = {
+        ...user,
+        burritoConsiderations: user.burritoConsiderations + 1,
+      };
+      users.set(updatedUser.username, updatedUser);
+      setUser(updatedUser);
+      localStorage.setItem('currentUser', JSON.stringify(updatedUser));
     }
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, logout, incrementBurritoConsiderations }}>
+    <AuthContext.Provider
+      value={{ user, isReady, login, logout, incrementBurritoConsiderations }}
+    >
       {children}
     </AuthContext.Provider>
   );
@@ -403,22 +457,35 @@ export function useAuth() {
 import { PostHog } from 'posthog-node';
 
 let posthogClient: PostHog | null = null;
+let hasWarnedMissingToken = false;
 
-export function getPostHogClient() {
-  const token = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN;
+export function getPostHogClient(): PostHog | null {
+  // Leave missing tokens unset and return null rather than constructing a PostHog client with a placeholder key.
+  const token = process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
   if (!token) {
-    if (process.env.NODE_ENV === 'development') {
-      console.warn('NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Server-side PostHog is disabled.');
+    if (!hasWarnedMissingToken && process.env.NODE_ENV !== 'production') {
+      hasWarnedMissingToken = true;
+      console.warn(
+        'NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured'
+      );
     }
     return null;
   }
+
   if (!posthogClient) {
     posthogClient = new PostHog(token, {
-      host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+      host: process.env.NEXT_PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com',
       flushAt: 1,
-      flushInterval: 0
+      flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true,
     });
+    if (process.env.NODE_ENV === 'development') {
+      posthogClient.debug(true);
+    }
   }
+
   return posthogClient;
 }
 
@@ -478,7 +545,7 @@ export default function Document() {
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { getPostHogClient } from '@/lib/posthog-server';
 
-const users = new Map<string, { username: string; burritoConsiderations: number }>();
+const users = new Map<string, { id: string; username: string; burritoConsiderations: number }>();
 
 export default async function handler(
   req: NextApiRequest,
@@ -488,8 +555,10 @@ export default async function handler(
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const { username, password } = req.body;
+  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
+  // Reject missing credentials early so we never capture or identify with a fallback distinctId.
   if (!username || !password) {
     return res.status(400).json({ error: 'Username and password required' });
   }
@@ -498,32 +567,32 @@ export default async function handler(
   const isNewUser = !user;
 
   if (!user) {
-    user = { username, burritoConsiderations: 0 };
+    user = { id: crypto.randomUUID(), username, burritoConsiderations: 0 };
     users.set(username, user);
   }
 
-  // Capture server-side login event
+  // Attribute server events to the authenticated user's stable UUID, never a username or literal fallback id.
   const posthog = getPostHogClient();
   posthog?.capture({
-    distinctId: username,
+    distinctId: user.id,
     event: 'server_login',
     properties: {
       isNewUser: isNewUser,
-      source: 'api'
-    }
+      source: 'api',
+    },
   });
 
-  // Identify user on server side
+  // Store person attributes like username via identify rather than event properties.
   posthog?.identify({
-    distinctId: username,
+    distinctId: user.id,
     properties: {
       username: username,
-      createdAt: isNewUser ? new Date().toISOString() : undefined
-    }
+      createdAt: isNewUser ? new Date().toISOString() : undefined,
+    },
   });
 
-  // This handler is short-lived; flush so the enqueued events send before it returns
-  await posthog?.flush();
+  // API handlers are short-lived, so flush queued events and swallow transport errors so PostHog outages never fail login.
+  await posthog?.flush().catch(() => {});
 
   return res.status(200).json({ success: true, user });
 }
@@ -564,30 +633,30 @@ import { useAuth } from '@/contexts/AuthContext';
 import Header from '@/components/Header';
 
 export default function BurritoPage() {
-  const { user, incrementBurritoConsiderations } = useAuth();
+  const { user, isReady, incrementBurritoConsiderations } = useAuth();
   const router = useRouter();
   const [hasConsidered, setHasConsidered] = useState(false);
 
-  // Redirect to home if not logged in
+  // Redirect to home once session restoration completes if no user is logged in.
   useEffect(() => {
-    if (!user) {
+    if (isReady && !user) {
       router.push('/');
     }
-  }, [user, router]);
+  }, [isReady, user, router]);
 
   if (!user) {
     return null;
   }
 
   const handleConsideration = () => {
+    const nextCount = user.burritoConsiderations + 1;
     incrementBurritoConsiderations();
     setHasConsidered(true);
     setTimeout(() => setHasConsidered(false), 2000);
 
-    // Capture burrito consideration event
+    // Omit username and other PII from event properties. User attributes belong on identify() person properties.
     posthog.capture('burrito_considered', {
-      total_considerations: user.burritoConsiderations + 1,
-      username: user.username,
+      total_considerations: nextCount,
     });
   };
 
@@ -743,15 +812,15 @@ import { useAuth } from '@/contexts/AuthContext';
 import Header from '@/components/Header';
 
 export default function ProfilePage() {
-  const { user } = useAuth();
+  const { user, isReady } = useAuth();
   const router = useRouter();
 
-  // Redirect to home if not logged in
+  // Redirect to home once session restoration completes if no user is logged in.
   useEffect(() => {
-    if (!user) {
+    if (isReady && !user) {
       router.push('/');
     }
-  }, [user, router]);
+  }, [isReady, user, router]);
 
   if (!user) {
     return null;

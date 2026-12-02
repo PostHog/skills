@@ -14,8 +14,8 @@ This example demonstrates how to integrate PostHog with a SvelteKit application,
 - Client-side PostHog initialization using SvelteKit hooks
 - Server-side PostHog tracking with the Node.js SDK
 - Reverse proxy to avoid ad blockers
-- User identification and event tracking
-- Error tracking with `captureException`
+- User identification on login and session restore
+- Error tracking with `captureException` on both client and server
 - Session replay configuration
 
 ## Getting started
@@ -37,11 +37,11 @@ cp .env.example .env
 Edit `.env` with your PostHog project token:
 
 ```
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-You can find your project token in your [PostHog project settings](https://app.posthog.com/project/settings). If the token is missing, the app still builds and runs, and logs a warning in development instead of initializing PostHog.
+You can find your project token in your [PostHog project settings](https://app.posthog.com/project/settings). Leave `PUBLIC_POSTHOG_PROJECT_TOKEN` blank until you have a real token. When the token is unset, the app still builds and runs, logs an error in browser development builds and a warning on the server outside production, and skips PostHog initialization.
 
 ### 3. Run the development server
 
@@ -56,7 +56,7 @@ Open [http://localhost:5173](http://localhost:5173) to view the app.
 ```
 src/
 ├── lib/
-│   ├── auth.svelte.ts              # Auth context with Svelte 5 runes
+│   ├── auth.svelte.ts              # Auth context with Svelte 5 runes and session restore
 │   ├── components/
 │   │   └── Header.svelte           # Navigation component
 │   └── server/
@@ -73,7 +73,7 @@ src/
 │           └── login/
 │               └── +server.ts      # Login API with server-side tracking
 ├── hooks.client.ts                 # Client-side PostHog init + error handling
-├── hooks.server.ts                 # Server hooks with reverse proxy
+├── hooks.server.ts                 # Server hooks with reverse proxy + error handling
 ├── app.css                         # Global styles
 └── app.html                        # HTML template
 ```
@@ -82,7 +82,7 @@ src/
 
 ### Client-side initialization (`src/hooks.client.ts`)
 
-PostHog is initialized in the SvelteKit client hooks `init` function, which runs once when the app starts:
+PostHog is initialized in the SvelteKit client hooks `init` function, which runs once when the app starts in the browser:
 
 ```typescript
 import posthog from 'posthog-js';
@@ -90,10 +90,10 @@ import { env } from '$env/dynamic/public';
 import { dev } from '$app/environment';
 
 export async function init() {
-  const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN;
+  const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
   if (!token) {
     if (dev) {
-      console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN is not set. PostHog is disabled.');
+      console.error('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured');
     }
     return;
   }
@@ -102,31 +102,41 @@ export async function init() {
     api_host: '/ingest',
     ui_host: env.PUBLIC_POSTHOG_HOST?.includes('eu.') ? 'https://eu.posthog.com' : 'https://us.posthog.com',
     defaults: '2026-08-30',
-    capture_exceptions: true
+    capture_exceptions: true,
+    tracing_headers: [window.location.hostname]
   });
 }
 ```
 
 ### Server-side tracking (`src/lib/server/posthog.ts`)
 
-A singleton pattern ensures one PostHog client instance for server-side tracking:
+A singleton pattern ensures one PostHog client instance for server-side tracking, returning `null` when unconfigured:
 
 ```typescript
 import { PostHog } from 'posthog-node';
 import { env } from '$env/dynamic/public';
 
 let posthogClient: PostHog | null = null;
+let hasWarnedMissingToken = false;
 
-export function getPostHogClient() {
-  const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN;
+export function getPostHogClient(): PostHog | null {
+  const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
   if (!token) {
+    if (!import.meta.env.PROD && !hasWarnedMissingToken) {
+      hasWarnedMissingToken = true;
+      console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured');
+    }
     return null;
   }
+
   if (!posthogClient) {
     posthogClient = new PostHog(token, {
-      host: env.PUBLIC_POSTHOG_HOST,
+      host: env.PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com',
       flushAt: 1,
-      flushInterval: 0
+      flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true
     });
   }
   return posthogClient;
@@ -150,30 +160,50 @@ The proxy follows the region in `PUBLIC_POSTHOG_HOST`: `https://us.i.posthog.com
 
 The hook only runs with server-side rendering. If you deploy with `adapter-static`, use the [managed reverse proxy](https://posthog.com/docs/advanced/proxy/managed-reverse-proxy) instead.
 
-### User identification
+### User identification (`src/lib/auth.svelte.ts`)
 
-When a user logs in, they are identified in PostHog:
+Identify users with a stable user ID on login and when restoring an authenticated session from `localStorage`, keeping `username` in person properties rather than event properties:
 
 ```typescript
 import posthog from 'posthog-js';
 
 // On login
-posthog.identify(userId, { username });
-posthog.capture('user_logged_in', { username });
+posthog.identify(userData.id, { username });
+posthog.capture('user_logged_in', { login_method: 'username' });
 
-// On logout
-posthog.capture('user_logged_out');
-posthog.reset();
+// On logout (only when authenticated)
+if (this.user) {
+  posthog.capture('user_logged_out');
+  posthog.reset();
+}
 ```
 
-### Error tracking
+### Error tracking (`src/hooks.client.ts` and `src/hooks.server.ts`)
 
-Errors are automatically captured via the `handleError` hook:
+Client errors are captured via `HandleClientError`, and unhandled server errors are captured via `HandleServerError` using the forwarded `x-posthog-distinct-id` header or a per-request personless UUID when absent:
 
 ```typescript
-export const handleError: HandleClientError = async ({ error }) => {
-  posthog.captureException(error);
-  return { message: 'An error occurred' };
+export const handleError: HandleServerError = async ({ error, event, status, message }) => {
+  const posthog = getPostHogClient();
+  if (posthog) {
+    const headerDistinctId = event.request.headers.get('x-posthog-distinct-id')?.trim();
+    const sessionId = event.request.headers.get('x-posthog-session-id')?.trim();
+    const distinctId = headerDistinctId ? headerDistinctId : crypto.randomUUID();
+    const options = headerDistinctId ? undefined : { process_person_profile: false };
+
+    posthog.captureException(error, {
+      distinctId,
+      properties: {
+        $session_id: sessionId || undefined,
+        status,
+        message
+      },
+      options
+    });
+
+    await posthog.flush().catch(() => {});
+  }
+  return { message, status };
 };
 ```
 
@@ -204,7 +234,7 @@ export default {
 ## Features demonstrated
 
 1. **Login page** (`/`) - User authentication with PostHog identification
-2. **Burrito page** (`/burrito`) - Custom event tracking with properties
+2. **Burrito page** (`/burrito`) - Custom event tracking with non-PII properties
 3. **Profile page** (`/profile`) - Error tracking demonstration
 
 ## Learn more
@@ -220,7 +250,7 @@ export default {
 ```example
 # PostHog configuration
 # Get your PostHog project token from: https://app.posthog.com/project/settings
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -287,25 +317,29 @@ import type { HandleClientError } from '@sveltejs/kit';
 
 // Initialize PostHog when the app starts in the browser
 export async function init() {
-	const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN;
+	const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
+	// Leave the client uninitialized when the token is missing instead of passing an empty or placeholder key.
 	if (!token) {
 		if (dev) {
-			console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN is not set. PostHog is disabled.');
+			console.error('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured');
 		}
 		return;
 	}
 
 	posthog.init(token, {
 		api_host: '/ingest',
-		ui_host: env.PUBLIC_POSTHOG_HOST?.includes('eu.') ? 'https://eu.posthog.com' : 'https://us.posthog.com', // The PostHog app for your region
+		ui_host: env.PUBLIC_POSTHOG_HOST?.includes('eu.') ? 'https://eu.posthog.com' : 'https://us.posthog.com',
 		defaults: '2026-08-30',
-		capture_exceptions: true
+		capture_exceptions: true,
+		tracing_headers: [window.location.hostname]
 	});
 }
 
 // Capture client-side errors with PostHog
 export const handleError: HandleClientError = async ({ error, status, message }) => {
-	posthog.captureException(error);
+	if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+		posthog.captureException(error);
+	}
 
 	return {
 		message,
@@ -371,21 +405,31 @@ export const handle: Handle = async ({ event, resolve }) => {
 };
 
 // Capture server-side errors with PostHog
-export const handleError: HandleServerError = async ({ error, status, message }) => {
+export const handleError: HandleServerError = async ({ error, event, status, message }) => {
 	const posthog = getPostHogClient();
 
-	posthog?.capture({
-		distinctId: 'server',
-		event: 'server_error',
-		properties: {
-			error: error instanceof Error ? error.message : String(error),
-			status,
-			message
-		}
-	});
+	if (posthog) {
+		const headerDistinctId = event.request.headers.get('x-posthog-distinct-id')?.trim();
+		const sessionId = event.request.headers.get('x-posthog-session-id')?.trim();
 
-	// handleError runs per request; flush so the enqueued event sends before it returns
-	await posthog?.flush();
+		// Never use a shared literal ID like 'server' or 'anonymous', which merges unrelated visitors into one profile.
+		// When the client tracing header is absent on an unhandled error, generate a per-request UUID with personless processing.
+		const distinctId = headerDistinctId ? headerDistinctId : crypto.randomUUID();
+		const options = headerDistinctId ? undefined : { process_person_profile: false };
+
+		posthog.captureException(error, {
+			distinctId,
+			properties: {
+				$session_id: sessionId || undefined,
+				status,
+				message
+			},
+			options
+		});
+
+		// handleError runs per request, so flush queued events and ignore delivery errors before returning.
+		await posthog.flush().catch(() => {});
+	}
 
 	return {
 		message,
@@ -403,8 +447,10 @@ export const handleError: HandleServerError = async ({ error, status, message })
 import { getContext, setContext } from 'svelte';
 import posthog from 'posthog-js';
 import { browser } from '$app/environment';
+import { env } from '$env/dynamic/public';
 
 export interface User {
+	id: string;
 	username: string;
 	burritoConsiderations: number;
 }
@@ -412,36 +458,58 @@ export interface User {
 const AUTH_KEY = Symbol('auth');
 
 // Class-based auth state using Svelte 5 $state in class fields
-// This is the recommended pattern for encapsulating reactive state + behavior
 export class AuthState {
 	user = $state<User | null>(null);
 
 	constructor() {
-		// Restore user from localStorage on creation (browser only)
+		// Restore user from localStorage on creation in the browser and re-identify with the stable user ID.
 		if (browser) {
-			const storedUsername = localStorage.getItem('currentUser');
-			if (storedUsername) {
-				this.user = { username: storedUsername, burritoConsiderations: 0 };
+			const storedUsername = localStorage.getItem('currentUser')?.trim();
+			const storedUserId = localStorage.getItem('currentUserId')?.trim();
+			const storedCount = parseInt(localStorage.getItem('burritoConsiderations') || '0', 10);
+			if (storedUsername && storedUserId) {
+				this.user = {
+					id: storedUserId,
+					username: storedUsername,
+					burritoConsiderations: Number.isNaN(storedCount) ? 0 : storedCount
+				};
+				if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+					posthog.identify(storedUserId, { username: storedUsername });
+				}
 			}
 		}
 	}
 
 	login = async (username: string, password: string): Promise<boolean> => {
+		const trimmedUsername = username.trim();
+		// Reject blank login inputs before calling the API, identify, or capture rather than using a fallback identity.
+		if (!trimmedUsername || !password) {
+			return false;
+		}
+
 		try {
 			const response = await fetch('/api/auth/login', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ username, password })
+				body: JSON.stringify({ username: trimmedUsername, password })
 			});
 
 			if (response.ok) {
 				const { user: userData } = await response.json();
+				if (!userData?.id) {
+					return false;
+				}
 				this.user = userData as User;
 
 				if (browser) {
-					localStorage.setItem('currentUser', username);
-					posthog.identify(username, { username });
-					posthog.capture('user_logged_in', { username });
+					localStorage.setItem('currentUser', trimmedUsername);
+					localStorage.setItem('currentUserId', userData.id);
+					localStorage.setItem('burritoConsiderations', String(userData.burritoConsiderations ?? 0));
+					if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+						// Identify with the stable user ID and keep username in person properties, never in capture event properties.
+						posthog.identify(userData.id, { username: trimmedUsername });
+						posthog.capture('user_logged_in', { login_method: 'username' });
+					}
 				}
 
 				return true;
@@ -454,20 +522,32 @@ export class AuthState {
 	};
 
 	logout = (): void => {
+		// Only capture logout and reset PostHog when transitioning out of an authenticated session.
+		if (!this.user) {
+			return;
+		}
 		if (browser) {
-			posthog.capture('user_logged_out');
-			posthog.reset();
+			if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+				posthog.capture('user_logged_out');
+				posthog.reset();
+			}
 			localStorage.removeItem('currentUser');
+			localStorage.removeItem('currentUserId');
+			localStorage.removeItem('burritoConsiderations');
 		}
 		this.user = null;
 	};
 
 	incrementBurritoConsiderations = (): void => {
 		if (this.user) {
+			const nextCount = this.user.burritoConsiderations + 1;
 			this.user = {
 				...this.user,
-				burritoConsiderations: this.user.burritoConsiderations + 1
+				burritoConsiderations: nextCount
 			};
+			if (browser) {
+				localStorage.setItem('burritoConsiderations', String(nextCount));
+			}
 		}
 	};
 }
@@ -529,23 +609,29 @@ export function getAuthContext(): AuthState {
 ```ts
 import { PostHog } from 'posthog-node';
 import { env } from '$env/dynamic/public';
-import { dev } from '$app/environment';
 
 let posthogClient: PostHog | null = null;
+let hasWarnedMissingToken = false;
 
-export function getPostHogClient() {
-	const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN;
+export function getPostHogClient(): PostHog | null {
+	const token = env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
+	// Return null when the project token is missing instead of constructing a client with an empty or placeholder key.
 	if (!token) {
-		if (dev) {
-			console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Server-side PostHog is disabled.');
+		if (!import.meta.env.PROD && !hasWarnedMissingToken) {
+			hasWarnedMissingToken = true;
+			console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured');
 		}
 		return null;
 	}
+
 	if (!posthogClient) {
 		posthogClient = new PostHog(token, {
-			host: env.PUBLIC_POSTHOG_HOST,
+			host: env.PUBLIC_POSTHOG_HOST || 'https://us.i.posthog.com',
 			flushAt: 1,
-			flushInterval: 0
+			flushInterval: 0,
+			requestTimeout: 2000,
+			fetchRetryCount: 0,
+			enableExceptionAutocapture: true
 		});
 	}
 	return posthogClient;
@@ -553,7 +639,8 @@ export function getPostHogClient() {
 
 export async function shutdownPostHog() {
 	if (posthogClient) {
-		await posthogClient.shutdown();
+		await posthogClient.shutdown(3000);
+		posthogClient = null;
 	}
 }
 
@@ -668,48 +755,49 @@ import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { getPostHogClient } from '$lib/server/posthog';
 
-const users = new Map<string, { username: string; burritoConsiderations: number }>();
+const users = new Map<string, { id: string; username: string; burritoConsiderations: number }>();
 
 export const POST: RequestHandler = async ({ request }) => {
 	const { username, password } = await request.json();
+	const trimmedUsername = typeof username === 'string' ? username.trim() : '';
 
-	if (!username || !password) {
+	// Reject empty credentials early so login never creates or tracks a blank user identity.
+	if (!trimmedUsername || !password) {
 		return json({ error: 'Username and password required' }, { status: 400 });
 	}
 
-	let user = users.get(username);
+	let user = users.get(trimmedUsername);
 	const isNewUser = !user;
 
 	if (!user) {
-		user = { username, burritoConsiderations: 0 };
-		users.set(username, user);
+		user = { id: crypto.randomUUID(), username: trimmedUsername, burritoConsiderations: 0 };
+		users.set(trimmedUsername, user);
 	}
 
-	// Capture server-side login event with user context
+	const sessionId = request.headers.get('x-posthog-session-id')?.trim();
 	const posthog = getPostHogClient();
-	posthog?.withContext(
-		{
-			distinctId: username,
-			properties: {
-				$set: {
-					username,
-					createdAt: isNewUser ? new Date().toISOString() : undefined
-				}
-			}
-		},
-		() => {
-			posthog.capture({
-				event: 'server_login',
-				properties: {
-					isNewUser,
-					source: 'api'
-				}
-			});
-		}
-	);
 
-	// Flush events to ensure they're sent
-	await posthog?.flush();
+	// Only capture when PostHog is configured and a stable user ID exists, keeping PII out of event properties.
+	if (posthog && user.id) {
+		posthog.withContext(
+			{
+				distinctId: user.id,
+				sessionId: sessionId || undefined
+			},
+			() => {
+				posthog.capture({
+					event: 'server_login',
+					properties: {
+						isNewUser,
+						source: 'api'
+					}
+				});
+			}
+		);
+
+		// Flush queued events in this short-lived handler and ignore delivery errors so login still succeeds.
+		await posthog.flush().catch(() => {});
+	}
 
 	return json({ success: true, user });
 };
@@ -724,6 +812,7 @@ export const POST: RequestHandler = async ({ request }) => {
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { browser } from '$app/environment';
+	import { env } from '$env/dynamic/public';
 	import posthog from 'posthog-js';
 	import { getAuthContext } from '$lib/auth.svelte';
 
@@ -739,17 +828,19 @@ export const POST: RequestHandler = async ({ request }) => {
 	});
 
 	function handleConsideration() {
+		// Skip capture when no user is logged in instead of using a fallback identity.
 		if (!auth.user) return;
 
 		auth.incrementBurritoConsiderations();
 		hasConsidered = true;
 		setTimeout(() => (hasConsidered = false), 2000);
 
-		// Capture burrito consideration event with PostHog
-		posthog.capture('burrito_considered', {
-			total_considerations: auth.user.burritoConsiderations,
-			username: auth.user.username
-		});
+		// Capture burrito consideration event without PII such as username in event properties.
+		if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+			posthog.capture('burrito_considered', {
+				total_considerations: auth.user.burritoConsiderations
+			});
+		}
 	}
 </script>
 
@@ -787,6 +878,7 @@ export const POST: RequestHandler = async ({ request }) => {
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { browser } from '$app/environment';
+	import { env } from '$env/dynamic/public';
 	import posthog from 'posthog-js';
 	import { getAuthContext } from '$lib/auth.svelte';
 
@@ -803,7 +895,9 @@ export const POST: RequestHandler = async ({ request }) => {
 		try {
 			throw new Error('Test error for PostHog error tracking');
 		} catch (err) {
-			posthog.captureException(err);
+			if (env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim()) {
+				posthog.captureException(err);
+			}
 			console.error('Captured error:', err);
 			alert('Error captured and sent to PostHog!');
 		}

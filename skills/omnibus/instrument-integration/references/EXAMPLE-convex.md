@@ -14,7 +14,7 @@ A [Convex](https://www.convex.dev) example showing PostHog product analytics, us
 ## Features
 
 - **Product analytics**: capture a custom event (`burrito_considered`) from a mutation
-- **User identification**: identify on login with the same id in the browser and in Convex; signed-out visitors use `posthog-js`'s random id and send anonymous events
+- **User identification**: identify with the same stable UUID in the browser (on login and session restore) and in Convex, while signed-out visitors use a per-visit random id and send personless events
 - **Feature flags**: evaluate a flag from an action with `evaluateFlag()`
 - **Error tracking**: report a handled error with `captureException()`
 - **No flushing**: the component schedules each send with `ctx.scheduler.runAfter`, so nothing needs to be flushed or shut down
@@ -35,10 +35,10 @@ pnpm add @posthog/convex
 
 ### 2. Configure environment variables
 
-The Convex functions read PostHog config from the Convex deployment. The component declares `POSTHOG_PROJECT_TOKEN` as required, so set it before the first deploy:
+The Convex functions read PostHog config from the Convex deployment. `convex/convex.config.ts` declares `POSTHOG_PROJECT_TOKEN` as optional so deployments without PostHog configured still run and drop events cleanly. Set your credentials on the deployment:
 
 ```bash
-npx convex env set POSTHOG_PROJECT_TOKEN phc_your_project_token_here
+npx convex env set POSTHOG_PROJECT_TOKEN <your_project_token>
 npx convex env set POSTHOG_HOST https://us.i.posthog.com
 ```
 
@@ -50,19 +50,18 @@ The frontend reads its config from `.env.local` (see `.env.example`):
 cp .env.example .env.local
 ```
 
-A missing `VITE_POSTHOG_PROJECT_TOKEN` skips `posthog-js` and logs an error in development. `npx convex dev` writes `VITE_CONVEX_URL` to `.env.local`.
+Set `VITE_POSTHOG_PROJECT_TOKEN` in `.env.local`. When it is unset, `src/main.tsx` skips `posthog.init` and `<PostHogProvider>`, and logs an error in development. `npx convex dev` writes `VITE_CONVEX_URL` to `.env.local`.
 
 ### 3. Run the app
 
 ```bash
-npx convex dev   # in one terminal: deploys functions and generates convex/_generated
+npx convex dev   # in one terminal: deploys functions and refreshes convex/_generated
 pnpm dev         # in another terminal: starts the Vite frontend
 ```
 
 Check types and the production build:
 
 ```bash
-pnpm codegen
 pnpm typecheck
 pnpm build
 ```
@@ -76,20 +75,20 @@ convex/
 ├── burrito.ts         # Mutations and actions: login, events, flags, error tracking
 └── tsconfig.json
 src/
-├── main.tsx           # posthog-js init and providers
-└── App.tsx            # Login, burrito, dashboard and profile buttons
+├── main.tsx           # Conditional posthog-js init and providers
+└── App.tsx            # Login, session restore, burrito, dashboard, and profile actions
 ```
 
 ## Key integration points
 
 ### Register the component (convex/convex.config.ts)
 
-Forward the credentials from the app down to the component.
+Forward the credentials from the app down to the component, keeping `POSTHOG_PROJECT_TOKEN` optional rather than supplying a placeholder key.
 
 ```ts
 const app = defineApp({
     env: {
-        POSTHOG_PROJECT_TOKEN: v.string(),
+        POSTHOG_PROJECT_TOKEN: v.optional(v.string()),
         POSTHOG_HOST: v.optional(v.string()),
     },
 })
@@ -108,14 +107,14 @@ app.use(posthog, {
 export const posthog = new PostHog(components.posthog)
 ```
 
-### User identification (convex/burrito.ts)
+### User identification (convex/burrito.ts and src/App.tsx)
 
-Use your app's stable user id as `distinctId` and call `identify` once, on login. The browser calls `posthog.identify()` with the same id so frontend and backend events land on one person.
+Use your app's stable user UUID as `distinctId` and pass email in person properties. On login, Convex calls `posthog.identify(ctx, ...)` and the browser calls `posthog?.identify(userId, { email })`. The browser also persists the session and calls `posthog?.identify(...)` on page reload so frontend and backend events stay on one person, and captures `user_logged_out` before `posthog?.reset()` on logout.
 
 ```ts
 await posthog.identify(ctx, {
-    distinctId: args.userId,
-    properties: { email: args.email },
+    distinctId: userId,
+    properties: { email },
 })
 ```
 
@@ -123,10 +122,11 @@ The demo has no auth provider, so the client passes its user id. In a real app, 
 
 ### Signed-out visitors (convex/burrito.ts)
 
-The browser passes `posthog.get_distinct_id()`, a random id kept for the visit, and the function sets `$process_person_profile` to `false` so PostHog creates no person profile.
+`resolveVisitor(args)` checks for a trimmed `userId` first, then a per-visit `anonymousId` with `$process_person_profile: false` so PostHog creates no person profile. When both are blank, it returns `null` and skips PostHog calls rather than falling back to a shared `anonymous` string.
 
 ```ts
-const properties = args.userId ? {} : { $process_person_profile: false }
+const visitor = resolveVisitor(args)
+if (!visitor) return
 ```
 
 ### Event tracking (convex/burrito.ts)
@@ -134,10 +134,16 @@ const properties = args.userId ? {} : { $process_person_profile: false }
 `capture` works in mutations and actions and returns immediately. The send is rolled back if the mutation throws.
 
 ```ts
+const visitor = resolveVisitor(args)
+if (!visitor) return
+
 await posthog.capture(ctx, {
-    distinctId: args.userId ?? args.anonymousId,
+    distinctId: visitor.distinctId,
     event: "burrito_considered",
-    properties: { total_considerations: args.totalConsiderations },
+    properties: {
+        total_considerations: args.totalConsiderations,
+        ...visitor.properties,
+    },
 })
 ```
 
@@ -146,19 +152,26 @@ await posthog.capture(ctx, {
 Remote evaluation works in actions without a personal API key. Errors are caught so PostHog never fails the action.
 
 ```ts
+const visitor = resolveVisitor(args)
+if (!visitor) return { showNewFeature: false }
+
 const enabled = await posthog.evaluateFlag(ctx, {
     key: "new-dashboard-feature",
-    distinctId: args.userId ?? args.anonymousId,
+    distinctId: visitor.distinctId,
 })
 ```
 
 ### Error tracking (convex/burrito.ts)
 
 ```ts
-await posthog.captureException(ctx, {
-    error,
-    distinctId: args.userId ?? args.anonymousId,
-})
+const visitor = resolveVisitor(args)
+if (visitor) {
+    await posthog.captureException(ctx, {
+        error,
+        distinctId: visitor.distinctId,
+        additionalProperties: visitor.properties,
+    })
+}
 ```
 
 To forward every uncaught exception without wrapping call sites, configure Convex's [PostHog exception reporting](https://docs.convex.dev/production/integrations/exception-reporting) in the dashboard.
@@ -178,139 +191,13 @@ The Convex functions send events from the server, so they do not need a reverse 
 
 ```example
 # Frontend (posthog-js). Vite exposes only variables prefixed with VITE_.
-VITE_POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+VITE_POSTHOG_PROJECT_TOKEN=
 VITE_POSTHOG_HOST=https://us.i.posthog.com
 
 # Convex functions read their PostHog config from the Convex deployment, not from this file:
-#   npx convex env set POSTHOG_PROJECT_TOKEN phc_your_project_token_here
+#   npx convex env set POSTHOG_PROJECT_TOKEN <your_project_token>
 #   npx convex env set POSTHOG_HOST https://us.i.posthog.com
 # VITE_CONVEX_URL is written to .env.local by `npx convex dev`.
-
-```
-
----
-
-## convex/burrito.d.ts
-
-```ts
-export declare const login: import("convex/server").RegisteredMutation<"public", {
-    email: string;
-    sessionId?: string | undefined;
-    userId: string;
-}, Promise<void>>;
-export declare const considerBurrito: import("convex/server").RegisteredMutation<"public", {
-    anonymousId: string;
-    sessionId?: string | undefined;
-    totalConsiderations: number;
-    userId?: string | undefined;
-}, Promise<void>>;
-export declare const dashboard: import("convex/server").RegisteredAction<"public", {
-    anonymousId: string;
-    sessionId?: string | undefined;
-    userId?: string | undefined;
-}, Promise<{
-    showNewFeature: boolean;
-}>>;
-export declare const profile: import("convex/server").RegisteredAction<"public", {
-    anonymousId: string;
-    sessionId?: string | undefined;
-    userId?: string | undefined;
-}, Promise<{
-    message: string;
-}>>;
-
-```
-
----
-
-## convex/burrito.js
-
-```js
-import { action, mutation } from "./_generated/server";
-import { v } from "convex/values";
-import { posthog } from "./posthog";
-// The demo has no auth provider, so the client passes its user id. In a real
-// app, resolve the user id on the server (for example with ctx.auth) and use
-// that as the distinctId.
-const visitorArgs = {
-    userId: v.optional(v.string()),
-    anonymousId: v.string(),
-    sessionId: v.optional(v.string()),
-};
-// Signed-in users keep their own id. Signed-out visitors use the random id
-// posthog-js keeps for the visit, and send $process_person_profile: false so
-// PostHog creates no person profile for them.
-function visitorProperties(args) {
-    return {
-        ...(args.userId ? {} : { $process_person_profile: false }),
-        ...(args.sessionId ? { $session_id: args.sessionId } : {}),
-    };
-}
-export const login = mutation({
-    args: { userId: v.string(), email: v.string(), sessionId: v.optional(v.string()) },
-    handler: async (ctx, args) => {
-        // Identify once, on login. Use the same id in posthog.identify() in the browser.
-        await posthog.identify(ctx, {
-            distinctId: args.userId,
-            properties: { email: args.email },
-        });
-        await posthog.capture(ctx, {
-            distinctId: args.userId,
-            event: "user_logged_in",
-            properties: {
-                login_method: "email",
-                ...(args.sessionId ? { $session_id: args.sessionId } : {}),
-            },
-        });
-    },
-});
-export const considerBurrito = mutation({
-    args: { ...visitorArgs, totalConsiderations: v.number() },
-    handler: async (ctx, args) => {
-        await posthog.capture(ctx, {
-            distinctId: args.userId ?? args.anonymousId,
-            event: "burrito_considered",
-            properties: {
-                total_considerations: args.totalConsiderations,
-                ...visitorProperties(args),
-            },
-        });
-    },
-});
-// Remote evaluation runs in an action and needs no personal API key. Queries
-// can use the local getFeatureFlag() once POSTHOG_PERSONAL_API_KEY is set.
-export const dashboard = action({
-    args: visitorArgs,
-    handler: async (ctx, args) => {
-        try {
-            const enabled = await posthog.evaluateFlag(ctx, {
-                key: "new-dashboard-feature",
-                distinctId: args.userId ?? args.anonymousId,
-            });
-            return { showNewFeature: Boolean(enabled) };
-        }
-        catch (error) {
-            console.warn("Feature flag evaluation failed", error);
-            return { showNewFeature: false };
-        }
-    },
-});
-export const profile = action({
-    args: visitorArgs,
-    handler: async (ctx, args) => {
-        try {
-            throw new Error("Profile data is unavailable");
-        }
-        catch (error) {
-            await posthog.captureException(ctx, {
-                error,
-                distinctId: args.userId ?? args.anonymousId,
-                additionalProperties: visitorProperties(args),
-            });
-            return { message: "Profile data is unavailable. The error was reported." };
-        }
-    },
-});
 
 ```
 
@@ -328,35 +215,64 @@ import { posthog } from "./posthog"
 // that as the distinctId.
 const visitorArgs = {
     userId: v.optional(v.string()),
-    anonymousId: v.string(),
+    anonymousId: v.optional(v.string()),
     sessionId: v.optional(v.string()),
 }
 
-// Signed-in users keep their own id. Signed-out visitors use the random id
-// posthog-js keeps for the visit, and send $process_person_profile: false so
-// PostHog creates no person profile for them.
-function visitorProperties(args: { userId?: string; sessionId?: string }) {
-    return {
-        ...(args.userId ? {} : { $process_person_profile: false }),
-        ...(args.sessionId ? { $session_id: args.sessionId } : {}),
+// Resolve an authenticated user id first, or a per-visit anonymous id with
+// person profile creation disabled. Return null and omit analytics calls when
+// both are missing instead of falling back to a shared literal like anonymous.
+function resolveVisitor(args: { userId?: string; anonymousId?: string; sessionId?: string }): {
+    distinctId: string
+    properties: Record<string, unknown>
+} | null {
+    const sessionId = args.sessionId?.trim()
+    const sessionProps = sessionId ? { $session_id: sessionId } : {}
+
+    const userId = args.userId?.trim()
+    if (userId) {
+        return {
+            distinctId: userId,
+            properties: sessionProps,
+        }
     }
+
+    const anonymousId = args.anonymousId?.trim()
+    if (anonymousId) {
+        return {
+            distinctId: anonymousId,
+            properties: {
+                $process_person_profile: false,
+                ...sessionProps,
+            },
+        }
+    }
+
+    return null
 }
 
 export const login = mutation({
     args: { userId: v.string(), email: v.string(), sessionId: v.optional(v.string()) },
     handler: async (ctx, args) => {
-        // Identify once, on login. Use the same id in posthog.identify() in the browser.
+        // Skip identify and capture when user identity is blank rather than
+        // inventing a fallback distinctId.
+        const userId = args.userId.trim()
+        const email = args.email.trim()
+        if (!userId || !email) return
+
+        const sessionId = args.sessionId?.trim()
+
         await posthog.identify(ctx, {
-            distinctId: args.userId,
-            properties: { email: args.email },
+            distinctId: userId,
+            properties: { email },
         })
 
         await posthog.capture(ctx, {
-            distinctId: args.userId,
+            distinctId: userId,
             event: "user_logged_in",
             properties: {
                 login_method: "email",
-                ...(args.sessionId ? { $session_id: args.sessionId } : {}),
+                ...(sessionId ? { $session_id: sessionId } : {}),
             },
         })
     },
@@ -365,12 +281,15 @@ export const login = mutation({
 export const considerBurrito = mutation({
     args: { ...visitorArgs, totalConsiderations: v.number() },
     handler: async (ctx, args) => {
+        const visitor = resolveVisitor(args)
+        if (!visitor) return
+
         await posthog.capture(ctx, {
-            distinctId: args.userId ?? args.anonymousId,
+            distinctId: visitor.distinctId,
             event: "burrito_considered",
             properties: {
                 total_considerations: args.totalConsiderations,
-                ...visitorProperties(args),
+                ...visitor.properties,
             },
         })
     },
@@ -381,10 +300,13 @@ export const considerBurrito = mutation({
 export const dashboard = action({
     args: visitorArgs,
     handler: async (ctx, args) => {
+        const visitor = resolveVisitor(args)
+        if (!visitor) return { showNewFeature: false }
+
         try {
             const enabled = await posthog.evaluateFlag(ctx, {
                 key: "new-dashboard-feature",
-                distinctId: args.userId ?? args.anonymousId,
+                distinctId: visitor.distinctId,
             })
             return { showNewFeature: Boolean(enabled) }
         } catch (error) {
@@ -400,11 +322,14 @@ export const profile = action({
         try {
             throw new Error("Profile data is unavailable")
         } catch (error) {
-            await posthog.captureException(ctx, {
-                error,
-                distinctId: args.userId ?? args.anonymousId,
-                additionalProperties: visitorProperties(args),
-            })
+            const visitor = resolveVisitor(args)
+            if (visitor) {
+                await posthog.captureException(ctx, {
+                    error,
+                    distinctId: visitor.distinctId,
+                    additionalProperties: visitor.properties,
+                })
+            }
             return { message: "Profile data is unavailable. The error was reported." }
         }
     },
@@ -421,9 +346,11 @@ import { defineApp } from "convex/server"
 import { v } from "convex/values"
 import posthog from "@posthog/convex/convex.config.js"
 
+// Declare POSTHOG_PROJECT_TOKEN as optional instead of supplying a placeholder
+// string, so deployments without PostHog configured still run and drop events cleanly.
 const app = defineApp({
     env: {
-        POSTHOG_PROJECT_TOKEN: v.string(),
+        POSTHOG_PROJECT_TOKEN: v.optional(v.string()),
         POSTHOG_HOST: v.optional(v.string()),
         POSTHOG_PERSONAL_API_KEY: v.optional(v.string()),
         POSTHOG_FLAGS_POLLING_INTERVAL_SECONDS: v.optional(v.string()),
@@ -440,30 +367,6 @@ app.use(posthog, {
 })
 
 export default app
-
-```
-
----
-
-## convex/posthog.d.ts
-
-```ts
-import { PostHog } from "@posthog/convex";
-export declare const posthog: PostHog;
-
-```
-
----
-
-## convex/posthog.js
-
-```js
-import { PostHog } from "@posthog/convex";
-import { components } from "./_generated/api";
-// Credentials live on the component (see convex.config.ts), so the client only
-// needs the component reference. Convex functions are short-lived isolates, so
-// there is nothing to flush or shut down.
-export const posthog = new PostHog(components.posthog);
 
 ```
 
@@ -504,115 +407,127 @@ export const posthog = new PostHog(components.posthog)
 
 ---
 
-## src/App.d.ts
-
-```ts
-export default function App(): import("react").JSX.Element;
-
-```
-
----
-
-## src/App.js
-
-```js
-import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
-import { useState } from "react";
-import { useAction, useMutation } from "convex/react";
-import { usePostHog } from "@posthog/react";
-import { api } from "../convex/_generated/api";
-export default function App() {
-    const posthog = usePostHog();
-    const login = useMutation(api.burrito.login);
-    const considerBurrito = useMutation(api.burrito.considerBurrito);
-    const dashboard = useAction(api.burrito.dashboard);
-    const profile = useAction(api.burrito.profile);
-    const [userId, setUserId] = useState(null);
-    const [count, setCount] = useState(0);
-    const [message, setMessage] = useState("");
-    // Backend functions identify the visitor with the same id the browser uses.
-    // Signed-out visitors send posthog-js's random id for the visit.
-    const visitor = () => ({
-        userId: userId ?? undefined,
-        anonymousId: posthog.get_distinct_id(),
-        sessionId: posthog.get_session_id(),
-    });
-    async function handleLogin(formData) {
-        const id = String(formData.get("userId"));
-        const email = String(formData.get("email"));
-        posthog.identify(id, { email });
-        await login({ userId: id, email, sessionId: posthog.get_session_id() });
-        setUserId(id);
-    }
-    function handleLogout() {
-        posthog.reset();
-        setUserId(null);
-    }
-    async function handleBurrito() {
-        const next = count + 1;
-        setCount(next);
-        await considerBurrito({ ...visitor(), totalConsiderations: next });
-        setMessage(`You have considered a burrito ${next} time(s).`);
-    }
-    async function handleDashboard() {
-        const { showNewFeature } = await dashboard(visitor());
-        setMessage(showNewFeature ? "You are seeing the new dashboard feature." : "You are seeing the standard dashboard.");
-    }
-    async function handleProfile() {
-        const result = await profile(visitor());
-        setMessage(result.message);
-    }
-    return (_jsxs("main", { children: [_jsx("h1", { children: "Burrito app" }), userId ? (_jsxs("p", { children: ["Signed in as ", _jsx("strong", { children: userId }), " ", _jsx("button", { onClick: handleLogout, children: "Log out" })] })) : (_jsxs("form", { action: handleLogin, children: [_jsxs("label", { children: ["User id ", _jsx("input", { name: "userId", defaultValue: "burrito-fan-42" })] }), _jsxs("label", { children: ["Email ", _jsx("input", { name: "email", defaultValue: "fan@example.com" })] }), _jsx("button", { children: "Log in" })] })), _jsxs("p", { children: [_jsx("button", { onClick: handleBurrito, children: "Consider a burrito" }), _jsx("button", { onClick: handleDashboard, children: "Dashboard" }), _jsx("button", { onClick: handleProfile, children: "Profile" })] }), _jsx("p", { children: message })] }));
-}
-
-```
-
----
-
 ## src/App.tsx
 
 ```tsx
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useAction, useMutation } from "convex/react"
 import { usePostHog } from "@posthog/react"
 import { api } from "../convex/_generated/api"
 
+const VISIT_ID_KEY = "demo-visit-id"
+const SESSION_USER_KEY = "demo-current-user"
+
+interface StoredUser {
+    userId: string
+    email: string
+    burritoConsiderations: number
+}
+
+// Keep a stable per-visit UUID in sessionStorage when posthog-js is not
+// configured, so Convex functions never receive undefined or a shared string.
+function getOrCreateVisitId(): string {
+    let id = sessionStorage.getItem(VISIT_ID_KEY)
+    if (!id) {
+        id = crypto.randomUUID()
+        sessionStorage.setItem(VISIT_ID_KEY, id)
+    }
+    return id
+}
+
+function getOrCreateUserId(email: string): string {
+    const key = `demo-user-id:${email.toLowerCase()}`
+    let id = localStorage.getItem(key)
+    if (!id) {
+        id = crypto.randomUUID()
+        localStorage.setItem(key, id)
+    }
+    return id
+}
+
+function loadStoredUser(): StoredUser | null {
+    try {
+        const raw = localStorage.getItem(SESSION_USER_KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw) as Partial<StoredUser>
+        if (typeof parsed.userId === "string" && parsed.userId && typeof parsed.email === "string" && parsed.email) {
+            return {
+                userId: parsed.userId,
+                email: parsed.email,
+                burritoConsiderations: typeof parsed.burritoConsiderations === "number" ? parsed.burritoConsiderations : 0,
+            }
+        }
+    } catch {
+        // Ignore malformed localStorage entries.
+    }
+    return null
+}
+
 export default function App() {
-    const posthog = usePostHog()
+    const rawPostHog = usePostHog()
+    const posthog = rawPostHog?.__loaded ? rawPostHog : undefined
+
     const login = useMutation(api.burrito.login)
     const considerBurrito = useMutation(api.burrito.considerBurrito)
     const dashboard = useAction(api.burrito.dashboard)
     const profile = useAction(api.burrito.profile)
 
-    const [userId, setUserId] = useState<string | null>(null)
-    const [count, setCount] = useState(0)
+    const [sessionUser, setSessionUser] = useState<StoredUser | null>(() => loadStoredUser())
+    const [count, setCount] = useState<number>(() => loadStoredUser()?.burritoConsiderations ?? 0)
     const [message, setMessage] = useState("")
 
+    // Re-identify on page reload when a signed-in user session is restored.
+    useEffect(() => {
+        const stored = loadStoredUser()
+        if (stored) {
+            posthog?.identify(stored.userId, { email: stored.email })
+        }
+    }, [posthog])
+
     // Backend functions identify the visitor with the same id the browser uses.
-    // Signed-out visitors send posthog-js's random id for the visit.
     const visitor = () => ({
-        userId: userId ?? undefined,
-        anonymousId: posthog.get_distinct_id(),
-        sessionId: posthog.get_session_id(),
+        userId: sessionUser?.userId,
+        anonymousId: posthog?.get_distinct_id() || getOrCreateVisitId(),
+        sessionId: posthog?.get_session_id() || undefined,
     })
 
     async function handleLogin(formData: FormData) {
-        const id = String(formData.get("userId"))
-        const email = String(formData.get("email"))
+        // Require a non-empty email instead of falling back to a placeholder id,
+        // and skip identify and login when identity is missing.
+        const email = String(formData.get("email") ?? "").trim()
+        if (!email) {
+            setMessage("Enter an email address to log in.")
+            return
+        }
 
-        posthog.identify(id, { email })
-        await login({ userId: id, email, sessionId: posthog.get_session_id() })
-        setUserId(id)
+        const userId = getOrCreateUserId(email)
+        const nextUser: StoredUser = { userId, email, burritoConsiderations: count }
+        localStorage.setItem(SESSION_USER_KEY, JSON.stringify(nextUser))
+        setSessionUser(nextUser)
+
+        posthog?.identify(userId, { email })
+        await login({ userId, email, sessionId: posthog?.get_session_id() || undefined })
+        setMessage("")
     }
 
     function handleLogout() {
-        posthog.reset()
-        setUserId(null)
+        if (!sessionUser) return
+        posthog?.capture("user_logged_out")
+        posthog?.reset()
+        sessionStorage.removeItem(VISIT_ID_KEY)
+        localStorage.removeItem(SESSION_USER_KEY)
+        setSessionUser(null)
+        setCount(0)
     }
 
     async function handleBurrito() {
         const next = count + 1
         setCount(next)
+        if (sessionUser) {
+            const updated: StoredUser = { ...sessionUser, burritoConsiderations: next }
+            localStorage.setItem(SESSION_USER_KEY, JSON.stringify(updated))
+            setSessionUser(updated)
+        }
         await considerBurrito({ ...visitor(), totalConsiderations: next })
         setMessage(`You have considered a burrito ${next} time(s).`)
     }
@@ -630,17 +545,14 @@ export default function App() {
     return (
         <main>
             <h1>Burrito app</h1>
-            {userId ? (
+            {sessionUser ? (
                 <p>
-                    Signed in as <strong>{userId}</strong> <button onClick={handleLogout}>Log out</button>
+                    Signed in as <strong>{sessionUser.email}</strong> <button onClick={handleLogout}>Log out</button>
                 </p>
             ) : (
                 <form action={handleLogin}>
                     <label>
-                        User id <input name="userId" defaultValue="burrito-fan-42" />
-                    </label>
-                    <label>
-                        Email <input name="email" defaultValue="fan@example.com" />
+                        Email <input name="email" type="email" placeholder="fan@example.com" required />
                     </label>
                     <button>Log in</button>
                 </form>
@@ -659,43 +571,6 @@ export default function App() {
 
 ---
 
-## src/main.d.ts
-
-```ts
-export {};
-
-```
-
----
-
-## src/main.js
-
-```js
-import { jsx as _jsx } from "react/jsx-runtime";
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import posthog from "posthog-js";
-import { PostHogProvider } from "@posthog/react";
-import { ConvexProvider, ConvexReactClient } from "convex/react";
-import App from "./App";
-const posthogToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN;
-if (posthogToken) {
-    posthog.init(posthogToken, {
-        api_host: import.meta.env.VITE_POSTHOG_HOST,
-        defaults: "2026-08-30",
-    });
-}
-else if (import.meta.env.DEV) {
-    console.error("VITE_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_POSTHOG_PROJECT_TOKEN is configured");
-}
-const convexUrl = import.meta.env.VITE_CONVEX_URL;
-const convex = convexUrl ? new ConvexReactClient(convexUrl) : null;
-createRoot(document.getElementById("root")).render(_jsx(StrictMode, { children: _jsx(PostHogProvider, { client: posthog, children: convex ? (_jsx(ConvexProvider, { client: convex, children: _jsx(App, {}) })) : (_jsx("p", { children: "VITE_CONVEX_URL is not set. Run `npx convex dev` to create a deployment." })) }) }));
-
-```
-
----
-
 ## src/main.tsx
 
 ```tsx
@@ -706,11 +581,13 @@ import { PostHogProvider } from "@posthog/react"
 import { ConvexProvider, ConvexReactClient } from "convex/react"
 import App from "./App"
 
-const posthogToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN
+// Leave the client uninitialized and omit PostHogProvider when VITE_POSTHOG_PROJECT_TOKEN is
+// unset rather than initializing the SDK with an empty or placeholder key.
+const posthogToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim()
 
 if (posthogToken) {
     posthog.init(posthogToken, {
-        api_host: import.meta.env.VITE_POSTHOG_HOST,
+        api_host: import.meta.env.VITE_POSTHOG_HOST || "https://us.i.posthog.com",
         defaults: "2026-08-30",
     })
 } else if (import.meta.env.DEV) {
@@ -719,20 +596,20 @@ if (posthogToken) {
     )
 }
 
-const convexUrl = import.meta.env.VITE_CONVEX_URL
+const convexUrl = import.meta.env.VITE_CONVEX_URL?.trim()
 const convex = convexUrl ? new ConvexReactClient(convexUrl) : null
+
+const appTree = convex ? (
+    <ConvexProvider client={convex}>
+        <App />
+    </ConvexProvider>
+) : (
+    <p>VITE_CONVEX_URL is not set. Run `npx convex dev` to create a deployment.</p>
+)
 
 createRoot(document.getElementById("root")!).render(
     <StrictMode>
-        <PostHogProvider client={posthog}>
-            {convex ? (
-                <ConvexProvider client={convex}>
-                    <App />
-                </ConvexProvider>
-            ) : (
-                <p>VITE_CONVEX_URL is not set. Run `npx convex dev` to create a deployment.</p>
-            )}
-        </PostHogProvider>
+        {posthogToken ? <PostHogProvider client={posthog}>{appTree}</PostHogProvider> : appTree}
     </StrictMode>
 )
 
