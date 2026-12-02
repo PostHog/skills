@@ -7,7 +7,7 @@ Path: example-apps/javascript-web
 
 ## README.md
 
-# PostHog JavaScript Example - Browser Todo App
+# PostHog JavaScript Example: Browser Todo App
 
 A simple browser-based todo application built with vanilla JavaScript and Vite, demonstrating PostHog integration for non-framework JavaScript projects.
 
@@ -20,11 +20,11 @@ This example serves as:
 
 ## Features Demonstrated
 
-- **PostHog initialization** - `posthog.init()` with `api_host` configuration
-- **Autocapture** - Automatic tracking of clicks, form submissions, and pageviews (enabled by default)
-- **Custom event tracking** - Manual `posthog.capture()` calls with event properties
-- **User identification** - `posthog.identify()` on login and `posthog.reset()` on logout
-- **Error tracking** - `posthog.captureException()` for unhandled errors and promise rejections
+- **PostHog initialization**: Guarded `posthog.init()` with `api_host` configuration
+- **Autocapture**: Automatic tracking of clicks, form submissions, and pageviews (enabled by default)
+- **Custom event tracking**: Manual `posthog.capture()` calls with non-PII event properties
+- **User identification**: `posthog.identify()` on login and session reload, plus `posthog.capture('user_logged_out')` before `posthog.reset()` on logout
+- **Error tracking**: `posthog.captureException()` for unhandled errors and promise rejections
 
 ## Quick Start
 
@@ -41,7 +41,7 @@ npm install
 cp .env.example .env
 
 # Edit .env and add your PostHog project token
-# VITE_POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+# VITE_POSTHOG_PROJECT_TOKEN=
 # VITE_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
@@ -88,31 +88,41 @@ example-apps/javascript-web/
 ```javascript
 import posthog from 'posthog-js'
 
-posthog.init(import.meta.env.VITE_POSTHOG_PROJECT_TOKEN, {
-  api_host: import.meta.env.VITE_POSTHOG_HOST || 'https://us.i.posthog.com',
-  defaults: '2026-08-30',
-})
+const projectToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim()
+const apiHost = import.meta.env.VITE_POSTHOG_HOST || 'https://us.i.posthog.com'
+
+if (!projectToken) {
+  if (import.meta.env.DEV) {
+    console.error('VITE_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_POSTHOG_PROJECT_TOKEN is configured')
+  }
+} else {
+  posthog.init(projectToken, {
+    api_host: apiHost,
+    defaults: '2026-08-30',
+  })
+}
 ```
 
-Initialize PostHog once, early in your app. All other modules import the same instance. If the project token is not set, `posthog.js` skips initialization and logs a warning in development.
+Initialize PostHog once, early in your app. All other modules import the same instance. If the project token is not set, `posthog.js` skips initialization instead of passing a placeholder token and logs an error in development.
 
 ### 2. Event Tracking
 
 ```javascript
-// Track events with properties — never send PII or user-generated content
+// Track events with non-PII metadata, never PII or user-generated content
 posthog.capture('event_name', {
-  item_count: 5,           // Metadata is OK
-  action_type: 'create',   // Categories are OK
+  item_count: 5,
+  action_type: 'create',
 })
 ```
 
 ### 3. User Identification
 
 ```javascript
-// On login — links events to a known user
-posthog.identify('user_123')
+// On login and when restoring a logged-in session on reload, pass a stable user id
+posthog.identify(getUserId(username), { username })
 
-// On logout — resets to a new anonymous distinct_id
+// On logout from an authenticated session, capture before resetting to a new anonymous distinct_id
+posthog.capture('user_logged_out')
 posthog.reset()
 ```
 
@@ -131,7 +141,7 @@ window.addEventListener('unhandledrejection', (event) => {
 
 ## Running Without PostHog
 
-The app works fine without PostHog configured. You'll see a console warning but the app continues to function normally.
+The app works fine without PostHog configured. You'll see a console error in development, and the app continues to function normally.
 
 ## Next Steps
 
@@ -162,7 +172,7 @@ Once the proxy is live, set `VITE_POSTHOG_HOST` to the proxy URL, for example `h
 
 ```example
 # PostHog Configuration
-VITE_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+VITE_POSTHOG_PROJECT_TOKEN=
 VITE_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -230,12 +240,23 @@ VITE_POSTHOG_HOST=https://us.i.posthog.com
  */
 import posthog from './posthog.js';
 
-// --- State ---
+// State
 
 let todos = JSON.parse(localStorage.getItem('todos') || '[]');
-let currentUser = localStorage.getItem('currentUser') || null;
+let currentUser = localStorage.getItem('currentUser')?.trim() || null;
 
-// --- DOM Elements ---
+// Stands in for your auth system, giving each username a stable UUID like a database primary key.
+// Identify with that id, never with the username or email.
+function getUserId(username) {
+  const key = `demo-user-id:${username}`;
+  const existing = window.localStorage.getItem(key);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  window.localStorage.setItem(key, id);
+  return id;
+}
+
+// DOM Elements
 
 const todoForm = document.getElementById('todo-form');
 const todoInput = document.getElementById('todo-input');
@@ -249,18 +270,18 @@ const usernameDisplay = document.getElementById('username-display');
 const loggedOutSection = document.getElementById('logged-out');
 const loggedInSection = document.getElementById('logged-in');
 
-// --- Auth ---
+// Auth
 
 function login() {
   const username = usernameInput.value.trim();
+  // Reject blank usernames so we never call identify or capture login without a valid user identity.
   if (!username) return;
 
   currentUser = username;
   localStorage.setItem('currentUser', username);
 
-  // Identify user in PostHog — links all future events to this user
-  // Pass person properties as second arg (this is where name/email belong, NOT in capture())
-  posthog.identify(username, { name: username });
+  // Identify with a stable user id and pass person attributes like username in person properties, never in capture().
+  posthog.identify(getUserId(username), { username });
 
   posthog.capture('user_logged_in');
 
@@ -269,14 +290,15 @@ function login() {
 }
 
 function logout() {
+  // Only capture logout and reset PostHog when signing out of an authenticated session.
+  if (!currentUser) return;
+
   currentUser = null;
   localStorage.removeItem('currentUser');
 
-  // Reset PostHog — unlinks future events from the current user
-  // and generates a new anonymous distinct_id
-  posthog.reset();
-
+  // Capture user_logged_out before reset() so the event stays attributed to the departing user.
   posthog.capture('user_logged_out');
+  posthog.reset();
 
   updateAuthUI();
 }
@@ -292,7 +314,7 @@ function updateAuthUI() {
   }
 }
 
-// --- Todos ---
+// Todos
 
 function addTodo(text) {
   const todo = {
@@ -306,7 +328,7 @@ function addTodo(text) {
   saveTodos();
   renderTodos();
 
-  // Track the event — only metadata, never PII or user-generated content
+  // Track the event with non-PII metadata only, never user-generated content or PII.
   posthog.capture('todo_added', {
     todo_id: todo.id,
     text_length: text.length,
@@ -351,7 +373,7 @@ function saveTodos() {
   localStorage.setItem('todos', JSON.stringify(todos));
 }
 
-// --- Rendering ---
+// Rendering
 
 function renderTodos() {
   todoList.innerHTML = '';
@@ -384,7 +406,7 @@ function renderTodos() {
   completedCount.textContent = `${completed} completed`;
 }
 
-// --- Error Tracking ---
+// Error Tracking
 
 // Capture unhandled errors with PostHog
 window.addEventListener('error', (event) => {
@@ -395,7 +417,7 @@ window.addEventListener('unhandledrejection', (event) => {
   posthog.captureException(event.reason);
 });
 
-// --- Event Listeners ---
+// Event Listeners
 
 todoForm.addEventListener('submit', (e) => {
   e.preventDefault();
@@ -412,11 +434,11 @@ usernameInput.addEventListener('keydown', (e) => {
 });
 logoutBtn.addEventListener('click', logout);
 
-// --- Init ---
+// Init
 
-// Restore auth state and re-identify if already logged in
+// Restore auth state on reload and re-identify the stored user without calling reset() for anonymous visitors.
 if (currentUser) {
-  posthog.identify(currentUser, { name: currentUser });
+  posthog.identify(getUserId(currentUser), { username: currentUser });
 }
 
 updateAuthUI();
@@ -437,20 +459,21 @@ renderTodos();
  */
 import posthog from 'posthog-js';
 
-const projectToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN;
+const projectToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
 const apiHost = import.meta.env.VITE_POSTHOG_HOST || 'https://us.i.posthog.com';
 
+// Leave missing tokens unset and leave the client uninitialized rather than passing an empty or placeholder key.
 if (!projectToken) {
   if (import.meta.env.DEV) {
-    console.warn('VITE_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog initialization.');
+    console.error('VITE_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_POSTHOG_PROJECT_TOKEN is configured');
   }
 } else {
   posthog.init(projectToken, {
     api_host: apiHost,
     defaults: '2026-08-30',
-    // Autocapture is ON by default — tracks clicks, form submissions, pageviews
-    // capture_pageview: true (default) — captures $pageview on init
-    // For SPAs with History API routing, use: capture_pageview: 'history_change'
+    // Autocapture is on by default and tracks clicks, form submissions, and pageviews.
+    // capture_pageview defaults to true and captures $pageview on init.
+    // For SPAs with History API routing, set capture_pageview to 'history_change'.
   });
 }
 

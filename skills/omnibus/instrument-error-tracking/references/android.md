@@ -25,149 +25,137 @@ Run this command in your project directory to add PostHog to your Android projec
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the dependency
 
-    ## Install the dependency
+Required
 
-    Required
+Add the PostHog Android SDK to your `build.gradle` dependencies:
 
-    Add the PostHog Android SDK to your `build.gradle` dependencies:
+build.gradle
 
-    build.gradle
+```kotlin
+dependencies {
+    implementation("com.posthog:posthog-android:4.+")
+}
+```
 
-    ```kotlin
-    dependencies {
-        implementation("com.posthog:posthog-android:4.+")
+## Configure PostHog
+
+Required
+
+Initialize PostHog in your Application class:
+
+SampleApp.kt
+
+```kotlin
+class SampleApp : Application() {
+
+    companion object {
+        const val POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
+        const val POSTHOG_HOST = "https://us.i.posthog.com"
     }
-    ```
 
-2.  2
+    override fun onCreate() {
+        super.onCreate()
 
-    ## Configure PostHog
-
-    Required
-
-    Initialize PostHog in your Application class:
-
-    SampleApp.kt
-
-    ```kotlin
-    class SampleApp : Application() {
-    
-        companion object {
-            const val POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
-            const val POSTHOG_HOST = "https://us.i.posthog.com"
-        }
-    
-        override fun onCreate() {
-            super.onCreate()
-    
-            // Create a PostHog Config with the given project token and host
-            val config = PostHogAndroidConfig(
-                projectToken = POSTHOG_PROJECT_TOKEN,
-                host = POSTHOG_HOST
-            )
-    
-            // Setup PostHog with the given Context and Config
-            PostHogAndroid.setup(this, config)
-        }
-    }
-    ```
-
-3.  3
-
-    ## Send events
-
-    Recommended
-
-    Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
-
-    Kotlin
-
-    ```kotlin
-    import com.posthog.PostHog
-    
-    PostHog.capture(
-        event = "button_clicked",
-        properties = mapOf(
-            "button_name" to "signup"
+        // Create a PostHog Config with the given project token and host
+        val config = PostHogAndroidConfig(
+            projectToken = POSTHOG_PROJECT_TOKEN,
+            host = POSTHOG_HOST
         )
-    )
-    ```
 
-4.  4
-
-    ## Set up exception autocapture
-
-    Recommended
-
-    **Client-side configuration only**
-
-    Support for remote configuration in the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) requires SDK version 3.32.0 or higher.
-
-    You can autocapture exceptions by setting the `errorTrackingConfig.autoCapture` argument to `true` when initializing the PostHog SDK.
-
-    Kotlin
-
-    ```kotlin
-    import com.posthog.android.PostHogAndroidConfig
-    val config = PostHogAndroidConfig(
-        projectToken = POSTHOG_PROJECT_TOKEN,
-        host = POSTHOG_HOST
-    ).apply {
-        ...
-        errorTrackingConfig.autoCapture = true
+        // Setup PostHog with the given Context and Config
+        PostHogAndroid.setup(this, config)
     }
-    ...
-    ```
+}
+```
 
-    When enabled, this automatically captures `$exception` events when errors are thrown by wrapping the `Thread.UncaughtExceptionHandler` listener.
+## Send events
 
-    **Planned features**
+Recommended
 
-    We currently don't support [source code context](https://posthog.com/docs/error-tracking/stack-traces.md) associated with an exception.
+Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
 
-    These features will be added in a future release.
+Kotlin
 
-5.  5
+```kotlin
+import com.posthog.PostHog
 
-    ## Manually capture exceptions
-
-    Optional
-
-    It is also possible to manually capture exceptions using the `captureException` method:
-
-    Kotlin
-
-    ```kotlin
-    PostHog.captureException(
-        exception,
-        properties = additionalProperties
+PostHog.capture(
+    event = "button_clicked",
+    properties = mapOf(
+        "button_name" to "signup"
     )
-    ```
+)
+```
 
-    This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
+## Set up exception autocapture
 
-6.  ## Verify error tracking
+Recommended
 
-    Recommended
+**Client-side configuration only**
 
-    *Confirm events are being sent to PostHog*
+Support for remote configuration in the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) requires SDK version 3.32.0 or higher.
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+You can autocapture exceptions by setting the `errorTrackingConfig.autoCapture` argument to `true` when initializing the PostHog SDK.
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+Kotlin
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+```kotlin
+import com.posthog.android.PostHogAndroidConfig
+val config = PostHogAndroidConfig(
+    projectToken = POSTHOG_PROJECT_TOKEN,
+    host = POSTHOG_HOST
+).apply {
+    ...
+    errorTrackingConfig.autoCapture = true
+}
+...
+```
 
-7.  6
+When enabled, this automatically captures `$exception` events when errors are thrown by wrapping the `Thread.UncaughtExceptionHandler` listener.
 
-    ## Upload mapping files
+**Planned features**
 
-    Required
+We currently don't support [source code context](https://posthog.com/docs/error-tracking/stack-traces.md) associated with an exception.
 
-    Great, you're capturing exceptions! The next step is to upload ProGuard/R8 mapping files so PostHog can deobfuscate your stack traces.
+These features will be added in a future release.
 
-    Let's continue to the next section.
+## Manually capture exceptions
 
-    [Upload mapping files](https://posthog.com/docs/error-tracking/upload-mappings/android.md)
+Optional
+
+It is also possible to manually capture exceptions using the `captureException` method:
+
+Kotlin
+
+```kotlin
+PostHog.captureException(
+    exception,
+    properties = additionalProperties
+)
+```
+
+This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
+
+## Verify error tracking
+
+Recommended
+
+*Confirm events are being sent to PostHog*
+
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+
+## Upload mapping files
+
+Required
+
+Great, you're capturing exceptions! The next step is to upload ProGuard/R8 mapping files so PostHog can deobfuscate your stack traces.
+
+Let's continue to the next section.
+
+[Upload mapping files](https://posthog.com/docs/error-tracking/upload-mappings/android.md)

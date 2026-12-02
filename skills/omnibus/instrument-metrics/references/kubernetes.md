@@ -24,170 +24,156 @@ If your Kubernetes workloads already expose Prometheus-format `/metrics` endpoin
 
 The agent runs as a single instance by default. To scale beyond one pod, use [shards](#scale-out-with-shards) rather than replicas: two plain replicas would scrape every target twice and double-count all metrics.
 
-1.  1
+## Prerequisites
 
-    ## Prerequisites
+Required
 
-    Required
+You need:
 
-    You need:
+-   A running Kubernetes cluster with `helm` v3 installed
+-   Pods that expose Prometheus metrics (the standard `prometheus.io/scrape: "true"` annotation pattern)
+-   Your PostHog project token
 
-    -   A running Kubernetes cluster with `helm` v3 installed
-    -   Pods that expose Prometheus metrics (the standard `prometheus.io/scrape: "true"` annotation pattern)
-    -   Your PostHog project token
+The chart creates a ClusterRole and ClusterRoleBinding so the agent can discover pods across all namespaces. If your cluster uses strict RBAC policies, confirm you have permission to create cluster-scoped roles.
 
-    The chart creates a ClusterRole and ClusterRoleBinding so the agent can discover pods across all namespaces. If your cluster uses strict RBAC policies, confirm you have permission to create cluster-scoped roles.
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate metrics requests. This is the same token you use for capturing events with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token**, which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate metrics requests. This is the same token you use for capturing events with the PostHog SDK.
+You can find your project token in [Project Settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token**, which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Install the Helm chart
 
-    You can find your project token in [Project Settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+```bash
+helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
+  --set posthog.apiKey=<ph_project_token>
+```
 
-    ## Install the Helm chart
+For EU Cloud, set the host explicitly:
 
-    Required
+```bash
+helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
+  --set posthog.apiKey=<ph_project_token> \
+  --set posthog.host=https://eu.i.posthog.com
+```
 
-    ```bash
-    helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
-      --set posthog.apiKey=<ph_project_token>
-    ```
+If you manage secrets separately, point the chart at an existing Kubernetes Secret containing a `posthog-api-key` key instead of passing the token directly:
 
-    For EU Cloud, set the host explicitly:
+```bash
+helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
+  --set posthog.existingSecret=my-posthog-secret
+```
 
-    ```bash
-    helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
-      --set posthog.apiKey=<ph_project_token> \
-      --set posthog.host=https://eu.i.posthog.com
-    ```
+The API key is stored in a Secret and injected as an environment variable – it never appears in the ConfigMap.
 
-    If you manage secrets separately, point the chart at an existing Kubernetes Secret containing a `posthog-api-key` key instead of passing the token directly:
+## Configure metric discovery
 
-    ```bash
-    helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
-      --set posthog.existingSecret=my-posthog-secret
-    ```
+Required
 
-    The API key is stored in a Secret and injected as an environment variable – it never appears in the ConfigMap.
+### Annotation discovery (default)
 
-4.  4
+By default, the agent discovers and scrapes any pod annotated with `prometheus.io/scrape: "true"`. Two optional annotations control the scrape target:
 
-    ## Configure metric discovery
+| Annotation | Default | Description |
+| --- | --- | --- |
+| `prometheus.io/scrape` | – | Set to `"true"` to opt a pod in |
+| `prometheus.io/path` | `/metrics` | Override the metrics path |
+| `prometheus.io/port` | Pod's container port | Override the scrape port |
 
-    Required
+Example pod annotation:
 
-    ### Annotation discovery (default)
+```yaml
+metadata:
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9090"
+    prometheus.io/path: "/custom/metrics"
+```
 
-    By default, the agent discovers and scrapes any pod annotated with `prometheus.io/scrape: "true"`. Two optional annotations control the scrape target:
+### Static targets
 
-    | Annotation | Default | Description |
-    | --- | --- | --- |
-    | `prometheus.io/scrape` | – | Set to `"true"` to opt a pod in |
-    | `prometheus.io/path` | `/metrics` | Override the metrics path |
-    | `prometheus.io/port` | Pod's container port | Override the scrape port |
+For services that don't carry Prometheus annotations, add fixed `host:port` targets:
 
-    Example pod annotation:
+```bash
+helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
+  --set posthog.apiKey=<ph_project_token> \
+  --set 'scrape.staticTargets={my-service:9090,another-service:8080}'
+```
 
-    ```yaml
-    metadata:
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
-        prometheus.io/path: "/custom/metrics"
-    ```
+You can combine annotation discovery with static targets. To disable annotation discovery entirely and only use static targets, set `scrape.annotationDiscovery=false`.
 
-    ### Static targets
+### Extra scrape configs
 
-    For services that don't carry Prometheus annotations, add fixed `host:port` targets:
+For advanced use cases, pass raw Prometheus `scrape_configs` YAML via `scrape.extraScrapeConfigs`. This is appended verbatim to the collector configuration.
 
-    ```bash
-    helm install posthog-metrics-agent oci://ghcr.io/posthog/charts/posthog-metrics-agent \
-      --set posthog.apiKey=<ph_project_token> \
-      --set 'scrape.staticTargets={my-service:9090,another-service:8080}'
-    ```
+## Verify metrics are flowing
 
-    You can combine annotation discovery with static targets. To disable annotation discovery entirely and only use static targets, set `scrape.annotationDiscovery=false`.
+Recommended
 
-    ### Extra scrape configs
+1.  Confirm the agent pod is running:
 
-    For advanced use cases, pass raw Prometheus `scrape_configs` YAML via `scrape.extraScrapeConfigs`. This is appended verbatim to the collector configuration.
+```bash
+kubectl get pods -l app.kubernetes.io/name=posthog-metrics-agent
+```
 
-5.  5
+2.  Open [**Metrics**](https://app.posthog.com/metrics) in PostHog and pick a metric from the name picker
+3.  Data points should appear within a minute of the agent starting
 
-    ## Verify metrics are flowing
+If nothing shows up, check the agent logs for connection or authentication errors:
 
-    Recommended
+```bash
+kubectl logs -l app.kubernetes.io/name=posthog-metrics-agent
+```
 
-    1.  Confirm the agent pod is running:
+The agent also exposes its own metrics (scrape successes, queue depth, points sent or dropped) on port `8888`, so you can monitor the monitor.
 
-    ```bash
-    kubectl get pods -l app.kubernetes.io/name=posthog-metrics-agent
-    ```
+[View your metrics in PostHog](https://app.posthog.com/metrics)
 
-    2.  Open [**Metrics**](https://app.posthog.com/metrics) in PostHog and pick a metric from the name picker
-    3.  Data points should appear within a minute of the agent starting
+## Keep data through restarts
 
-    If nothing shows up, check the agent logs for connection or authentication errors:
+Optional
 
-    ```bash
-    kubectl logs -l app.kubernetes.io/name=posthog-metrics-agent
-    ```
+By default, if PostHog is briefly unreachable the agent retries from memory, and a pod restart during that window drops whatever was buffered. To keep those samples, back the queue with a persistent volume:
 
-    The agent also exposes its own metrics (scrape successes, queue depth, points sent or dropped) on port `8888`, so you can monitor the monitor.
+```bash
+--set persistence.enabled=true
+```
 
-    [View your metrics in PostHog](https://app.posthog.com/metrics)
+The chart provisions a volume per agent (using `persistence.size` and `persistence.storageClass`), and samples scraped during an outage survive restarts and deliver when PostHog is reachable again.
 
-6.  6
+## Scale out with shards
 
-    ## Keep data through restarts
+Optional
 
-    Optional
+One agent scrapes every target itself, which is enough for most clusters. For a large target set, run a fleet:
 
-    By default, if PostHog is briefly unreachable the agent retries from memory, and a pod restart during that window drops whatever was buffered. To keep those samples, back the queue with a persistent volume:
+```bash
+--set shards=4
+```
 
-    ```bash
-    --set persistence.enabled=true
-    ```
+The chart switches to a StatefulSet, each pod works out its own shard from its name, and every target is scraped by exactly one pod: nothing is scraped twice, nothing is missed. Combine with `persistence.enabled=true` to give each shard its own durable queue.
 
-    The chart provisions a volume per agent (using `persistence.size` and `persistence.storageClass`), and samples scraped during an outage survive restarts and deliver when PostHog is reachable again.
+## Next steps
 
-7.  7
+Checkpoint
 
-    ## Scale out with shards
+*What you can do with your metrics*
 
-    Optional
+| Action | Description |
+| --- | --- |
+| **[Why you need metrics](https://posthog.com/docs/metrics/basics.md)** | What metrics show you that events and logs don't |
+| **[Getting started guide](https://posthog.com/docs/metrics/start-here.md)** | Pick the right metric type, add attributes carefully, and chart what matters |
+| **Group and filter** | Group by an attribute for one line per value, or filter with `key=value` chips |
+| **[How metrics works](https://posthog.com/docs/metrics/architecture.md)** | How metrics are ingested, stored, and queried |
+| **Query with SQL** | Every metric lands in the `posthog.metrics` table, queryable from the SQL tab |
 
-    One agent scrapes every target itself, which is enough for most clusters. For a large target set, run a fleet:
-
-    ```bash
-    --set shards=4
-    ```
-
-    The chart switches to a StatefulSet, each pod works out its own shard from its name, and every target is scraped by exactly one pod: nothing is scraped twice, nothing is missed. Combine with `persistence.enabled=true` to give each shard its own durable queue.
-
-9.  ## Next steps
-
-    Checkpoint
-
-    *What you can do with your metrics*
-
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need metrics](https://posthog.com/docs/metrics/basics.md)** | What metrics show you that events and logs don't |
-    | **[Getting started guide](https://posthog.com/docs/metrics/start-here.md)** | Pick the right metric type, add attributes carefully, and chart what matters |
-    | **Group and filter** | Group by an attribute for one line per value, or filter with `key=value` chips |
-    | **[How metrics works](https://posthog.com/docs/metrics/architecture.md)** | How metrics are ingested, stored, and queried |
-    | **Query with SQL** | Every metric lands in the `posthog.metrics` table, queryable from the SQL tab |
-
-    [Continue with the getting started guide](https://posthog.com/docs/metrics/start-here.md)
+[Continue with the getting started guide](https://posthog.com/docs/metrics/start-here.md)
 
 ## Configuration reference
 

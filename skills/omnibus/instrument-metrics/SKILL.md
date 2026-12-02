@@ -8,6 +8,8 @@ description: >-
   PostHog and initial OTLP exporter setup.
 metadata:
   author: PostHog
+  audience: customer
+  feature_flag: metrics
 ---
 
 # Add PostHog metric capture

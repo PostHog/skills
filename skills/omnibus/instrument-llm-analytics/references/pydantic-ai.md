@@ -29,143 +29,133 @@ Skip the manual setup — run this in your project and the wizard installs the S
 
 ![](https://posthog.com/static/wizard-1-86ffa0845d4096a755eace96769d7d51.png)Let AI instrument your LLM calls for you
 
-1.  1
+## Install dependencies
 
-    ## Install dependencies
+Required
 
-    Required
+**Full working examples**
 
-    **Full working examples**
+See the complete [Python example](https://github.com/PostHog/posthog-python/tree/master/examples/example-ai-pydantic-ai) on GitHub. If you use the PostHog SDK wrapper instead of OpenTelemetry, see the [Python wrapper example](https://github.com/PostHog/posthog-python/tree/7223c52/examples/example-ai-pydantic-ai).
 
-    See the complete [Python example](https://github.com/PostHog/posthog-python/tree/master/examples/example-ai-pydantic-ai) on GitHub. If you use the PostHog SDK wrapper instead of OpenTelemetry, see the [Python wrapper example](https://github.com/PostHog/posthog-python/tree/7223c52/examples/example-ai-pydantic-ai).
+Install the OpenTelemetry SDK and Pydantic AI.
 
-    Install the OpenTelemetry SDK and Pydantic AI.
+```bash
+pip install "pydantic-ai[openai]" opentelemetry-sdk "posthog[otel]~=8.0"
+```
 
-    ```bash
-    pip install "pydantic-ai[openai]" opentelemetry-sdk "posthog[otel]~=8.0"
-    ```
+## Set up OpenTelemetry tracing
 
-2.  2
+Required
 
-    ## Set up OpenTelemetry tracing
+Configure OpenTelemetry to export traces to PostHog and enable Pydantic AI's built-in OTel instrumentation. PostHog converts `gen_ai.*` spans into `$ai_generation` events automatically.
 
-    Required
+```python
+import os
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.resources import Resource, SERVICE_NAME
+from posthog.ai.otel import PostHogSpanProcessor
+from pydantic_ai import Agent
 
-    Configure OpenTelemetry to export traces to PostHog and enable Pydantic AI's built-in OTel instrumentation. PostHog converts `gen_ai.*` spans into `$ai_generation` events automatically.
+resource = Resource(attributes={
+    SERVICE_NAME: "my-app",
+    "posthog.distinct_id": "user_123", # optional: identifies the user in PostHog
+    "foo": "bar", # custom properties are passed through
+})
 
-    ```python
-    import os
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.resources import Resource, SERVICE_NAME
-    from posthog.ai.otel import PostHogSpanProcessor
-    from pydantic_ai import Agent
-    
-    resource = Resource(attributes={
-        SERVICE_NAME: "my-app",
-        "posthog.distinct_id": "user_123", # optional: identifies the user in PostHog
-        "foo": "bar", # custom properties are passed through
-    })
-    
-    provider = TracerProvider(resource=resource)
-    provider.add_span_processor(
-        PostHogSpanProcessor(
-            api_key="<ph_project_token>",
-            host="https://us.i.posthog.com",
-        )
+provider = TracerProvider(resource=resource)
+provider.add_span_processor(
+    PostHogSpanProcessor(
+        api_key="<ph_project_token>",
+        host="https://us.i.posthog.com",
     )
-    trace.set_tracer_provider(provider)
-    
-    # Enable automatic OTel instrumentation for all Pydantic AI agents
-    Agent.instrument_all()
-    ```
+)
+trace.set_tracer_provider(provider)
 
-3.  3
+# Enable automatic OTel instrumentation for all Pydantic AI agents
+Agent.instrument_all()
+```
 
-    ## Run your agent
+## Run your agent
 
-    Required
+Required
 
-    Create a Pydantic AI agent and run it. PostHog automatically captures an `$ai_generation` event for each LLM call via the OTel instrumentation.
+Create a Pydantic AI agent and run it. PostHog automatically captures an `$ai_generation` event for each LLM call via the OTel instrumentation.
 
-    ```python
-    from pydantic_ai import Agent
-    from pydantic_ai.models.openai import OpenAIModel
-    
-    model = OpenAIModel("gpt-4o-mini")
-    agent = Agent(model, system_prompt="You are a helpful assistant.")
-    
-    result = agent.run_sync("Tell me a fun fact about hedgehogs.")
-    print(result.output)
-    ```
+```python
+from pydantic_ai import Agent
+from pydantic_ai.models.openai import OpenAIModel
 
-    > **Note:** To capture LLM events anonymously, omit the `posthog.distinct_id` resource attribute and don't set a distinct ID in the PostHog context. See our docs on [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events.md) to learn more.
+model = OpenAIModel("gpt-4o-mini")
+agent = Agent(model, system_prompt="You are a helpful assistant.")
 
-    You can expect captured `$ai_generation` events to have the following properties:
+result = agent.run_sync("Tell me a fun fact about hedgehogs.")
+print(result.output)
+```
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
-    | `$ai_latency` | The latency of the LLM call in seconds |
-    | `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
-    | `$ai_tools` | Tools and functions available to the LLM |
-    | `$ai_input` | List of messages sent to the LLM |
-    | `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
-    | `$ai_output_choices` | List of response choices from the LLM |
-    | `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
-    | `$ai_total_cost_usd` | The total cost in USD (input + output) |
-    | [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
+> **Note:** To capture LLM events anonymously, omit the `posthog.distinct_id` resource attribute and don't set a distinct ID in the PostHog context. See our docs on [anonymous vs identified events](https://posthog.com/docs/data/anonymous-vs-identified-events.md) to learn more.
 
-4.  4
+You can expect captured `$ai_generation` events to have the following properties:
 
-    ## Users and sessions
+| Property | Description |
+| --- | --- |
+| `$ai_model` | The specific model, like `gpt-5-mini` or `claude-4-sonnet` |
+| `$ai_latency` | The latency of the LLM call in seconds |
+| `$ai_time_to_first_token` | Time to first token in seconds (streaming only) |
+| `$ai_tools` | Tools and functions available to the LLM |
+| `$ai_input` | List of messages sent to the LLM |
+| `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
+| `$ai_output_choices` | List of response choices from the LLM |
+| `$ai_output_tokens` | The number of tokens in the output (often found in `response.usage`) |
+| `$ai_total_cost_usd` | The total cost in USD (input + output) |
+| [\[...\]](https://posthog.com/docs/ai-observability/generations.md#event-properties) | See [full list](https://posthog.com/docs/ai-observability/generations.md#event-properties) of properties |
 
-    Recommended
+## Users and sessions
 
-    A server usually handles requests for many users, so a resource attribute can't say who each trace belongs to. Wrap each request in a PostHog context instead. The PostHog span processor adds the context's distinct ID and properties to every AI span started inside it. Other span processors and exporters on the same provider don't see them.
+Recommended
 
-    Set `$ai_session_id` if your product has multi-turn conversations, so the Sessions tab can group their traces. Workloads that finish in a single trace, like batch jobs or one-shot generation, don't need it.
+A server usually handles requests for many users, so a resource attribute can't say who each trace belongs to. Wrap each request in a PostHog context instead. The PostHog span processor adds the context's distinct ID and properties to every AI span started inside it. Other span processors and exporters on the same provider don't see them.
 
-    Python
+Set `$ai_session_id` if your product has multi-turn conversations, so the Sessions tab can group their traces. Workloads that finish in a single trace, like batch jobs or one-shot generation, don't need it.
 
-    ```python
-    # Requires posthog 7.70.0 or later
-    import posthog
-    
-    with posthog.new_context():
-        posthog.identify_context(user_id)
-        posthog.tag("$ai_session_id", conversation_id)
-        posthog.tag("plan", "pro")  # custom properties work too
-    
-        reply = handle_turn(user_message)
-    ```
+Python
 
-    A distinct ID set this way takes priority over a `posthog.distinct_id` resource attribute, so you can keep the resource attribute as the fallback for work outside a request. If your instrumentation already sets the `gen_ai.conversation.id` attribute, PostHog uses it as the session ID, and an explicit `$ai_session_id` takes priority over it.
+```python
+# Requires posthog 7.70.0 or later
+import posthog
 
-5.  ## Verify traces and generations
+with posthog.new_context():
+    posthog.identify_context(user_id)
+    posthog.tag("$ai_session_id", conversation_id)
+    posthog.tag("plan", "pro")  # custom properties work too
 
-    Recommended
+    reply = handle_turn(user_message)
+```
 
-    *Confirm LLM events are being sent to PostHog*
+A distinct ID set this way takes priority over a `posthog.distinct_id` resource attribute, so you can keep the resource attribute as the fallback for work outside a request. If your instrumentation already sets the `gen_ai.conversation.id` attribute, PostHog uses it as the session ID, and an explicit `$ai_session_id` takes priority over it.
 
-    Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
+## Verify traces and generations
 
-    ![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
+Recommended
 
-    [Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
+*Confirm LLM events are being sent to PostHog*
 
-6.  5
+Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
 
-    ## Next steps
+![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
 
-    Recommended
+[Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
 
-    Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+## Next steps
 
-    | Resource | Description |
-    | --- | --- |
-    | [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
-    | [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
-    | [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
-    | [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
-    | [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |
+Recommended
+
+Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+
+| Resource | Description |
+| --- | --- |
+| [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
+| [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
+| [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
+| [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
+| [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |

@@ -14,7 +14,7 @@ A [Cloudflare Workers](https://developers.cloudflare.com/workers/) example showi
 ## Features
 
 - **Product analytics**: capture a custom event (`burrito_considered`) per request
-- **User identification**: identify on login with person properties (`$set`); signed-out visitors get a random id and anonymous events
+- **User identification**: identify on login with a stable user UUID and person properties (`$set`), while signed-out visitors get a per-visit cookie UUID and personless events
 - **Feature flags**: evaluate a flag with `evaluateFlags()` and fall back to off if PostHog is unreachable
 - **Error tracking**: report handled and unhandled errors with `captureExceptionImmediate()`
 - **Flush before the Worker ends**: events are sent with `ctx.waitUntil()` so they are not lost after the response
@@ -35,15 +35,15 @@ pnpm add posthog-node
 
 ### 2. Configure environment variables
 
-`wrangler.toml` declares `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` under `[vars]`. For local development, copy `.dev.vars.example` to `.dev.vars` and fill in your values:
+`wrangler.toml` declares `POSTHOG_HOST` under `[vars]` and leaves `POSTHOG_PROJECT_TOKEN` unset rather than defaulting it to an empty string. For local development, copy `.dev.vars.example` to `.dev.vars` and set `POSTHOG_PROJECT_TOKEN` to your project token:
 
 ```bash
 cp .dev.vars.example .dev.vars
 ```
 
-For a deployed Worker, store the token with `wrangler secret put POSTHOG_PROJECT_TOKEN` or set it in `[vars]`. Use `https://eu.i.posthog.com` as `POSTHOG_HOST` for EU Cloud.
+For a deployed Worker, store the token with `wrangler secret put POSTHOG_PROJECT_TOKEN`. Use `https://eu.i.posthog.com` as `POSTHOG_HOST` for EU Cloud.
 
-A missing token never breaks the Worker. PostHog is skipped, and a warning naming `POSTHOG_PROJECT_TOKEN` is logged unless `ENVIRONMENT` is `production`.
+A missing token never breaks the Worker. PostHog returns `null` so events are skipped, and a warning naming `POSTHOG_PROJECT_TOKEN` is logged once per isolate unless `ENVIRONMENT` is `production`.
 
 ### 3. Run the Worker
 
@@ -75,15 +75,19 @@ cloudflare-workers/
 
 ### Client (src/posthog.ts)
 
-Workers can stop right after the response is sent, so the client sends every event immediately instead of batching. Network timeouts are short and retries are off so PostHog can never stall a request. Create a new client per request.
+Workers can stop right after the response is sent, so the client sends every event immediately instead of batching. Network timeouts are short and retries are off so PostHog never stalls a request. Return `null` when `POSTHOG_PROJECT_TOKEN` is unset instead of passing an empty key.
 
 ```ts
-return new PostHog(env.POSTHOG_PROJECT_TOKEN, {
+const token = env.POSTHOG_PROJECT_TOKEN?.trim()
+if (!token) return null
+
+return new PostHog(token, {
   host: env.POSTHOG_HOST || 'https://us.i.posthog.com',
   flushAt: 1,
   flushInterval: 0,
   requestTimeout: 2000,
   fetchRetryCount: 0,
+  enableExceptionAutocapture: true,
 })
 ```
 
@@ -101,19 +105,29 @@ ctx.waitUntil(
 
 ### User identification (src/index.ts)
 
-Use your app's stable user id as `distinctId`, and send person properties in `$set`. The id must match the one the browser passes to `posthog.identify()`.
+Validate that the login input is non-empty before setting cookies or capturing. Map the account to your app's stable UUID as `distinctId` instead of raw email, and include `email` in `$set` only when non-empty.
 
 ```ts
-posthog?.captureImmediate({
-  distinctId: userId,
-  event: 'user_logged_in',
-  properties: { login_method: 'email', $set: { email } },
-})
+if (!email) {
+  return new Response('Email is required', { status: 400 })
+}
+
+const userId = await userIdForEmail(email)
+track(
+  posthog?.captureImmediate({
+    distinctId: userId,
+    event: 'user_logged_in',
+    properties: {
+      login_method: 'email',
+      ...(email ? { $set: { email } } : {}),
+    },
+  })
+)
 ```
 
 ### Signed-out visitors (src/index.ts)
 
-Visitors without a `user_id` cookie get a random id in an `anon_id` cookie, reused for the visit. Their events set the `process_person_profile` option to `false` so PostHog creates no person profile.
+Visitors without a `user_id` cookie get a random UUID in an `anon_id` cookie, reused for the visit instead of sharing a literal `anonymous` id. Their events set `process_person_profile` to `false` so PostHog creates no person profile.
 
 ```ts
 const anonymousOptions = visitor.anonymous ? { process_person_profile: false } : {}
@@ -134,7 +148,7 @@ const showNewFeature = flags?.isEnabled('new-dashboard-feature') ?? false
 track(
   posthog?.captureExceptionImmediate(error, {
     distinctId: visitor.id,
-    properties: anonymousProps,
+    options: anonymousOptions,
   })
 )
 ```
@@ -154,7 +168,7 @@ A Worker sends events from the server, so ad blockers do not affect it and it do
 
 ```example
 # Copy to .dev.vars for `wrangler dev`. Values here override [vars] in wrangler.toml.
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -182,13 +196,26 @@ function readCookie(request: Request, name: string): string | undefined {
     .find(([key]) => key === name)?.[1]
 }
 
-// Signed-in users keep the app's own user id in a cookie. Signed-out visitors
-// get a random id kept in a cookie for the visit, so they never share an id.
+// Derive a deterministic UUID for each email so the demo uses a stable primary
+// key as distinctId instead of passing a raw email address.
+async function userIdForEmail(email: string): Promise<string> {
+  const bytes = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email.toLowerCase()))
+  )
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+// Signed-in users keep the app's stable user UUID in a cookie. Signed-out
+// visitors get a per-visit cookie UUID rather than a shared anonymous string
+// so unrelated visitors are never merged into one person.
 function getVisitor(request: Request): Visitor {
-  const userId = readCookie(request, 'user_id')
+  const userId = readCookie(request, 'user_id')?.trim()
   if (userId) return { id: decodeURIComponent(userId), anonymous: false }
 
-  const anonId = readCookie(request, 'anon_id')
+  const anonId = readCookie(request, 'anon_id')?.trim()
   if (anonId) return { id: anonId, anonymous: true }
 
   const id = crypto.randomUUID()
@@ -211,11 +238,11 @@ function page(title: string, body: string, setCookies: string[] = []): Response 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const posthog = createPostHogClient(env)
+    // Signed-out visitors use a per-visit cookie UUID with process_person_profile
+    // set to false instead of a shared literal like anonymous.
     const visitor = getVisitor(request)
     const url = new URL(request.url)
 
-    // Anonymous events set the process_person_profile option to false so
-    // PostHog does not create a person profile for the visitor.
     const anonymousOptions = visitor.anonymous ? { process_person_profile: false } : {}
 
     // Sends started during the request. They are awaited after the response
@@ -249,16 +276,26 @@ export default {
     async function route(): Promise<Response> {
       if (request.method === 'POST' && url.pathname === '/login') {
         const form = await request.formData()
-        const userId = String(form.get('user_id') || 'burrito-fan-42')
-        const email = String(form.get('email') || '')
+        const email = String(form.get('email') ?? '').trim()
 
-        // Identify once, on login. The server-side equivalent of identify() is
-        // an event that carries person properties in $set.
+        // Require a non-empty login field instead of falling back to a shared
+        // placeholder user id, and skip cookies and capture when blank.
+        if (!email) {
+          return new Response('Email is required', { status: 400 })
+        }
+
+        const userId = await userIdForEmail(email)
+
+        // Identify on login with a stable UUID as distinctId and person properties
+        // in $set, including email only when non-empty.
         track(
           posthog?.captureImmediate({
             distinctId: userId,
             event: 'user_logged_in',
-            properties: { login_method: 'email', $set: { email } },
+            properties: {
+              login_method: 'email',
+              ...(email ? { $set: { email } } : {}),
+            },
           })
         )
 
@@ -269,6 +306,15 @@ export default {
       }
 
       if (request.method === 'POST' && url.pathname === '/logout') {
+        if (!visitor.anonymous) {
+          track(
+            posthog?.captureImmediate({
+              distinctId: visitor.id,
+              event: 'user_logged_out',
+            })
+          )
+        }
+
         return new Response(null, {
           status: 303,
           headers: { location: '/', 'set-cookie': `user_id=; ${COOKIE_OPTIONS}; Max-Age=0` },
@@ -295,7 +341,7 @@ export default {
       }
 
       if (url.pathname === '/dashboard') {
-        // Awaiting the flag blocks the response, which is what we want here.
+        // Awaiting the flag blocks the response, which is needed to render the page.
         // A PostHog failure falls back to the flag being off.
         let showNewFeature = false
         try {
@@ -314,7 +360,7 @@ export default {
       }
 
       if (url.pathname === '/profile') {
-        // A handled failure that is still worth reporting.
+        // Report a handled failure without failing the response.
         try {
           throw new Error('Profile data is unavailable')
         } catch (error) {
@@ -335,8 +381,7 @@ export default {
           : `Signed in as <strong>${escapeHtml(visitor.id)}</strong>`
         const form = visitor.anonymous
           ? `<form method="POST" action="/login">
-               <label>User id <input name="user_id" value="burrito-fan-42"></label>
-               <label>Email <input name="email" value="fan@example.com"></label>
+               <label>Email <input name="email" type="email" placeholder="fan@example.com" required></label>
                <button>Log in</button>
              </form>`
           : '<form method="POST" action="/logout"><button>Log out</button></form>'
@@ -372,12 +417,18 @@ export interface Env {
   ENVIRONMENT?: string
 }
 
+let warnedMissingToken = false
+
 // Create a new client per request. Workers can be frozen as soon as the
 // response is sent, so the client sends every event immediately instead of
 // batching, and the caller shuts it down inside ctx.waitUntil().
 export function createPostHogClient(env: Env): PostHog | null {
-  if (!env.POSTHOG_PROJECT_TOKEN) {
-    if (env.ENVIRONMENT !== 'production') {
+  // Return null when the project token is unset rather than passing an empty or
+  // placeholder key, so unconfigured environments stay uninitialized cleanly.
+  const token = env.POSTHOG_PROJECT_TOKEN?.trim()
+  if (!token) {
+    if (env.ENVIRONMENT !== 'production' && !warnedMissingToken) {
+      warnedMissingToken = true
       console.warn(
         'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured'
       )
@@ -385,12 +436,13 @@ export function createPostHogClient(env: Env): PostHog | null {
     return null
   }
 
-  return new PostHog(env.POSTHOG_PROJECT_TOKEN, {
+  return new PostHog(token, {
     host: env.POSTHOG_HOST || 'https://us.i.posthog.com',
     flushAt: 1,
     flushInterval: 0,
     requestTimeout: 2000,
     fetchRetryCount: 0,
+    enableExceptionAutocapture: true,
   })
 }
 
@@ -409,10 +461,11 @@ compatibility_date = "2026-10-01"
 enabled = true
 
 # Non-secret config. Local overrides go in .dev.vars (see .dev.vars.example).
+# Leave POSTHOG_PROJECT_TOKEN out of [vars] instead of defaulting it to an empty
+# string, set it in .dev.vars locally or with wrangler secret put POSTHOG_PROJECT_TOKEN.
 # Set ENVIRONMENT to "production" in the deployed Worker to silence the
 # missing-token warning.
 [vars]
-POSTHOG_PROJECT_TOKEN = ""
 POSTHOG_HOST = "https://us.i.posthog.com"
 
 ```

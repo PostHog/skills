@@ -25,126 +25,112 @@ Run this command in your project directory to add PostHog to your iOS project. T
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install dependency
 
-    ## Install dependency
+Required
 
-    Required
+Install via Swift Package Manager. PostHog requires Xcode 26 or later, and iOS 15, macOS 12, tvOS 15, watchOS 10, or visionOS 1 or later.
 
-    Install via Swift Package Manager. PostHog requires Xcode 26 or later, and iOS 15, macOS 12, tvOS 15, watchOS 10, or visionOS 1 or later.
+Package.swift
 
-    Package.swift
+```swift
+dependencies: [
+  .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
+]
+```
 
-    ```swift
-    dependencies: [
-      .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
-    ]
-    ```
+**Using CocoaPods?**
 
-    **Using CocoaPods?**
+Version 4 is only published to Swift Package Manager. Version 3 stays on CocoaPods (`pod "PostHog", "~> 3.0"`), but [CocoaPods trunk becomes read-only on December 2, 2026](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). After that, existing 3.x versions stay installable, but new releases only ship through Swift Package Manager. To switch, see the [iOS migration guide](https://posthog.com/docs/libraries/ios/migration.md).
 
-    Version 4 is only published to Swift Package Manager. Version 3 stays on CocoaPods (`pod "PostHog", "~> 3.0"`), but [CocoaPods trunk becomes read-only on December 2, 2026](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). After that, existing 3.x versions stay installable, but new releases only ship through Swift Package Manager. To switch, see the [iOS migration guide](https://posthog.com/docs/libraries/ios/migration.md).
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Initialize PostHog in your AppDelegate:
 
-    Required
+AppDelegate.swift
 
-    Initialize PostHog in your AppDelegate:
+```swift
+import Foundation
+import PostHog
+import UIKit
 
-    AppDelegate.swift
+class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
+        let POSTHOG_HOST = "https://us.i.posthog.com"
 
-    ```swift
-    import Foundation
-    import PostHog
-    import UIKit
-    
-    class AppDelegate: NSObject, UIApplicationDelegate {
-        func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-            let POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
-            let POSTHOG_HOST = "https://us.i.posthog.com"
-    
-            let config = PostHogConfig(projectToken: POSTHOG_PROJECT_TOKEN, host: POSTHOG_HOST)
-            PostHogSDK.shared.setup(config)
-    
-            return true
-        }
+        let config = PostHogConfig(projectToken: POSTHOG_PROJECT_TOKEN, host: POSTHOG_HOST)
+        PostHogSDK.shared.setup(config)
+
+        return true
     }
-    ```
+}
+```
 
-3.  3
+## Send events
 
-    ## Send events
+Recommended
 
-    Recommended
+Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
 
-    Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
+Swift
 
-    Swift
+```swift
+PostHogSDK.shared.capture("button_clicked", properties: ["button_name": "signup"])
+```
 
-    ```swift
-    PostHogSDK.shared.capture("button_clicked", properties: ["button_name": "signup"])
-    ```
+## Evaluate boolean feature flags
 
-4.  4
+Required
 
-    ## Evaluate boolean feature flags
+Check if a feature flag is enabled:
 
-    Required
+Swift
 
-    Check if a feature flag is enabled:
+```swift
+let isMyFlagEnabled = PostHogSDK.shared.isFeatureEnabled("flag-key")
+if isMyFlagEnabled {
+    // Do something differently for this user
+    // Optional: fetch the payload
+    let matchedFlagPayload = PostHogSDK.shared.getFeatureFlagResult("flag-key")?.payload
+}
+```
 
-    Swift
+## Evaluate multivariate feature flags
 
-    ```swift
-    let isMyFlagEnabled = PostHogSDK.shared.isFeatureEnabled("flag-key")
-    if isMyFlagEnabled {
-        // Do something differently for this user
-        // Optional: fetch the payload
-        let matchedFlagPayload = PostHogSDK.shared.getFeatureFlagResult("flag-key")?.payload
-    }
-    ```
+Optional
 
-5.  5
+For multivariate flags, check which variant the user has been assigned:
 
-    ## Evaluate multivariate feature flags
+Swift
 
-    Optional
+```swift
+let enabledVariant = PostHogSDK.shared.getFeatureFlag("flag-key")
+if enabledVariant == "variant-key" { // replace 'variant-key' with the key of your variant
+    // Do something differently for this user
+    // Optional: fetch the payload
+    let matchedFlagPayload = PostHogSDK.shared.getFeatureFlagResult("flag-key")?.payload
+}
+```
 
-    For multivariate flags, check which variant the user has been assigned:
+## Running experiments
 
-    Swift
+Optional
 
-    ```swift
-    let enabledVariant = PostHogSDK.shared.getFeatureFlag("flag-key")
-    if enabledVariant == "variant-key" { // replace 'variant-key' with the key of your variant
-        // Do something differently for this user
-        // Optional: fetch the payload
-        let matchedFlagPayload = PostHogSDK.shared.getFeatureFlagResult("flag-key")?.payload
-    }
-    ```
+Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
 
-6.  6
+## Next steps
 
-    ## Running experiments
+Recommended
 
-    Optional
+Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
 
-    Experiments run on top of our feature flags. Once you've implemented the flag in your code, you run an experiment by creating a new experiment in the PostHog dashboard.
-
-7.  7
-
-    ## Next steps
-
-    Recommended
-
-    Now that you're evaluating flags, continue with the resources below to learn what else Feature Flags enables within the PostHog platform.
-
-    | Resource | Description |
-    | --- | --- |
-    | [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
-    | [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
-    | [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
-    | [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
-    | [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |
+| Resource | Description |
+| --- | --- |
+| [Creating a feature flag](https://posthog.com/docs/feature-flags/creating-feature-flags.md) | How to create a feature flag in PostHog |
+| [Adding feature flag code](https://posthog.com/docs/feature-flags/adding-feature-flag-code.md) | How to check flags in your code for all platforms |
+| [Framework-specific guides](https://posthog.com/docs/feature-flags/tutorials.md#framework-guides) | Setup guides for React Native, Next.js, Flutter, and other frameworks |
+| [How to do a phased rollout](https://posthog.com/tutorials/phased-rollout.md) | Gradually roll out features to minimize risk |
+| [More tutorials](https://posthog.com/docs/feature-flags/tutorials.md) | Other real-world examples and use cases |

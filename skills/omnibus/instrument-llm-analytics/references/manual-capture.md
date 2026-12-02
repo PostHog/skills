@@ -28,591 +28,585 @@ Skip the manual setup — run this in your project and the wizard installs the S
 
 ![](https://posthog.com/static/wizard-1-86ffa0845d4096a755eace96769d7d51.png)Let AI instrument your LLM calls for you
 
-1.  1
+## Capture LLM events manually
 
-    ## Capture LLM events manually
+If you use a different server-side SDK or a mobile SDK, or prefer to use the API, capture the data manually. Call the `capture` method (`captureAi` on Android, iOS, and Flutter), or use the [capture API](https://posthog.com/docs/api/capture.md).
 
-    If you use a different server-side SDK or a mobile SDK, or prefer to use the API, capture the data manually. Call the `capture` method (`captureAi` on Android, iOS, and Flutter), or use the [capture API](https://posthog.com/docs/api/capture.md).
+`$ai_trace_id` groups the events of one LLM interaction into a trace. `$ai_session_id` is optional and groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. Workloads that finish in a single trace, like batch jobs or one-shot generation, do not need it. Send it as `null` on those to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id.
 
-    `$ai_trace_id` groups the events of one LLM interaction into a trace. `$ai_session_id` is optional and groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. Workloads that finish in a single trace, like batch jobs or one-shot generation, do not need it. Send it as `null` on those to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id.
+## API
 
-    ## API
+### Capture via API
 
-    ### Capture via API
+```bash
+curl -X POST "https://us.i.posthog.com/i/v0/e/" \
+        -H "Content-Type: application/json" \
+        -d '{
+            "api_key": "<ph_project_token>",
+            "event": "$ai_generation",
+            "properties": {
+                "distinct_id": "user_123",
+                "$ai_trace_id": "trace_id_here",
+                "$ai_session_id": "conversation-abc",
+                "$ai_model": "gpt-5-mini",
+                "$ai_provider": "openai",
+                "$ai_input": [{"role": "user", "content": "Tell me a fun fact about hedgehogs"}],
+                "$ai_input_tokens": 10,
+                "$ai_output_choices": [{"role": "assistant", "content": "Hedgehogs have around 5,000 to 7,000 spines on their backs!"}],
+                "$ai_output_tokens": 20,
+                "$ai_latency": 1.5,
+                "$ai_stream": true,
+                "$ai_time_to_first_token": 0.25
+            }
+        }'
+```
 
-    ```bash
-    curl -X POST "https://us.i.posthog.com/i/v0/e/" \
-            -H "Content-Type: application/json" \
-            -d '{
-                "api_key": "<ph_project_token>",
-                "event": "$ai_generation",
-                "properties": {
-                    "distinct_id": "user_123",
-                    "$ai_trace_id": "trace_id_here",
-                    "$ai_session_id": "conversation-abc",
-                    "$ai_model": "gpt-5-mini",
-                    "$ai_provider": "openai",
-                    "$ai_input": [{"role": "user", "content": "Tell me a fun fact about hedgehogs"}],
-                    "$ai_input_tokens": 10,
-                    "$ai_output_choices": [{"role": "assistant", "content": "Hedgehogs have around 5,000 to 7,000 spines on their backs!"}],
-                    "$ai_output_tokens": 20,
-                    "$ai_latency": 1.5,
-                    "$ai_stream": true,
-                    "$ai_time_to_first_token": 0.25
-                }
-            }'
-    ```
+## Node.js
 
-    ## Node.js
+### 1\. Install
 
-    ### 1\. Install
+```bash
+npm install posthog-node@6
+```
 
-    ```bash
-    npm install posthog-node@6
-    ```
+### 2\. Initialize PostHog
 
-    ### 2\. Initialize PostHog
+```javascript
+import { PostHog } from 'posthog-node'
 
-    ```javascript
-    import { PostHog } from 'posthog-node'
-    
-    const client = new PostHog('<ph_project_token>', {
-        host: 'https://us.i.posthog.com'
-    })
-    ```
+const client = new PostHog('<ph_project_token>', {
+    host: 'https://us.i.posthog.com'
+})
+```
 
-    ### 3\. Capture Event
+### 3\. Capture Event
 
-    ```javascript
-    // After your LLM call
-    client.capture({
-        distinctId: 'user_123',
-        event: '$ai_generation',
-        properties: {
-            $ai_trace_id: 'trace_id_here',
-            $ai_session_id: 'conversation-abc', // optional: groups traces into one session
-            $ai_model: 'gpt-5-mini',
-            $ai_provider: 'openai',
-            $ai_input: [{ role: 'user', content: 'Tell me a fun fact about hedgehogs' }],
-            $ai_input_tokens: 10,
-            $ai_output_choices: [{ role: 'assistant', content: 'Hedgehogs have around 5,000 to 7,000 spines on their backs!' }],
-            $ai_output_tokens: 20,
-            $ai_latency: 1.5,
-            // For streaming responses, also include:
-            // $ai_stream: true,
-            // $ai_time_to_first_token: 0.25
-        }
-    })
-    
-    client.shutdown()
-    ```
+```javascript
+// After your LLM call
+client.capture({
+    distinctId: 'user_123',
+    event: '$ai_generation',
+    properties: {
+        $ai_trace_id: 'trace_id_here',
+        $ai_session_id: 'conversation-abc', // optional: groups traces into one session
+        $ai_model: 'gpt-5-mini',
+        $ai_provider: 'openai',
+        $ai_input: [{ role: 'user', content: 'Tell me a fun fact about hedgehogs' }],
+        $ai_input_tokens: 10,
+        $ai_output_choices: [{ role: 'assistant', content: 'Hedgehogs have around 5,000 to 7,000 spines on their backs!' }],
+        $ai_output_tokens: 20,
+        $ai_latency: 1.5,
+        // For streaming responses, also include:
+        // $ai_stream: true,
+        // $ai_time_to_first_token: 0.25
+    }
+})
 
-    ## Python
+client.shutdown()
+```
 
-    ### 1\. Install
+## Python
 
-    ```bash
-    pip install posthog~=8.0
-    ```
+### 1\. Install
 
-    ### 2\. Initialize PostHog
+```bash
+pip install posthog~=8.0
+```
 
-    ```python
-    from posthog import Posthog
-    
-    posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
-    ```
+### 2\. Initialize PostHog
 
-    ### 3\. Capture Event
+```python
+from posthog import Posthog
 
-    ```python
-    # After your LLM call
-    posthog.capture(
-        distinct_id='user_123',
-        event='$ai_generation',
-        properties={
-            '$ai_trace_id': 'trace_id_here',
-            '$ai_session_id': 'conversation-abc',  # optional: groups traces into one session
-            '$ai_model': 'gpt-5-mini',
-            '$ai_provider': 'openai',
-            '$ai_input': [{'role': 'user', 'content': 'Tell me a fun fact about hedgehogs'}],
-            '$ai_input_tokens': 10,
-            '$ai_output_choices': [{'role': 'assistant', 'content': 'Hedgehogs have around 5,000 to 7,000 spines on their backs!'}],
-            '$ai_output_tokens': 20,
-            '$ai_latency': 1.5,
-            # For streaming responses, also include:
-            # '$ai_stream': True,
-            # '$ai_time_to_first_token': 0.25
-        }
-    )
-    ```
+posthog = Posthog("<ph_project_token>", host="https://us.i.posthog.com")
+```
 
-    ## Go
+### 3\. Capture Event
 
-    ### 1\. Install
+```python
+# After your LLM call
+posthog.capture(
+    distinct_id='user_123',
+    event='$ai_generation',
+    properties={
+        '$ai_trace_id': 'trace_id_here',
+        '$ai_session_id': 'conversation-abc',  # optional: groups traces into one session
+        '$ai_model': 'gpt-5-mini',
+        '$ai_provider': 'openai',
+        '$ai_input': [{'role': 'user', 'content': 'Tell me a fun fact about hedgehogs'}],
+        '$ai_input_tokens': 10,
+        '$ai_output_choices': [{'role': 'assistant', 'content': 'Hedgehogs have around 5,000 to 7,000 spines on their backs!'}],
+        '$ai_output_tokens': 20,
+        '$ai_latency': 1.5,
+        # For streaming responses, also include:
+        # '$ai_stream': True,
+        # '$ai_time_to_first_token': 0.25
+    }
+)
+```
 
-    ```bash
-    go get github.com/posthog/posthog-go/v2
-    ```
+## Go
 
-    ### 2\. Initialize PostHog
+### 1\. Install
 
-    ```go
-    import "github.com/posthog/posthog-go/v2"
-    
-    client, _ := posthog.NewWithConfig("<ph_project_token>", posthog.Config{
-        Endpoint: "https://us.i.posthog.com",
-    })
-    defer client.Close()
-    ```
+```bash
+go get github.com/posthog/posthog-go/v2
+```
 
-    ### 3\. Capture Event
+### 2\. Initialize PostHog
 
-    ```go
-    // After your LLM call
-    client.Enqueue(posthog.Capture{
-        DistinctId: "user_123",
-        Event:      "$ai_generation",
-        Properties: map[string]interface{}{
-            "$ai_trace_id":        "trace_id_here",
-            // $ai_session_id is optional: it groups traces into one session
-            "$ai_session_id":      "conversation-abc",
-            "$ai_model":           "gpt-5-mini",
-            "$ai_provider":        "openai",
-            "$ai_input_tokens":    10,
-            "$ai_output_tokens":   20,
-            "$ai_latency":         1.5,
-            // For streaming responses, also include:
-            // "$ai_stream":              true,
-            // "$ai_time_to_first_token": 0.25,
-        },
-    })
-    ```
+```go
+import "github.com/posthog/posthog-go/v2"
 
-    ## Ruby
+client, _ := posthog.NewWithConfig("<ph_project_token>", posthog.Config{
+    Endpoint: "https://us.i.posthog.com",
+})
+defer client.Close()
+```
 
-    ### 1\. Install
+### 3\. Capture Event
 
-    ```bash
-    gem install posthog-ruby -v '~> 3.0'
-    ```
+```go
+// After your LLM call
+client.Enqueue(posthog.Capture{
+    DistinctId: "user_123",
+    Event:      "$ai_generation",
+    Properties: map[string]interface{}{
+        "$ai_trace_id":        "trace_id_here",
+        // $ai_session_id is optional: it groups traces into one session
+        "$ai_session_id":      "conversation-abc",
+        "$ai_model":           "gpt-5-mini",
+        "$ai_provider":        "openai",
+        "$ai_input_tokens":    10,
+        "$ai_output_tokens":   20,
+        "$ai_latency":         1.5,
+        // For streaming responses, also include:
+        // "$ai_stream":              true,
+        // "$ai_time_to_first_token": 0.25,
+    },
+})
+```
 
-    ### 2\. Initialize PostHog
+## Ruby
 
-    ```ruby
-    require 'posthog'
-    
-    posthog = PostHog::Client.new({
-        api_key: '<ph_project_token>',
-        host: 'https://us.i.posthog.com'
-    })
-    ```
+### 1\. Install
 
-    ### 3\. Capture Event
+```bash
+gem install posthog-ruby -v '~> 3.0'
+```
 
-    ```ruby
-    # After your LLM call
-    posthog.capture({
-        distinct_id: 'user_123',
-        event: '$ai_generation',
-        properties: {
+### 2\. Initialize PostHog
+
+```ruby
+require 'posthog'
+
+posthog = PostHog::Client.new({
+    api_key: '<ph_project_token>',
+    host: 'https://us.i.posthog.com'
+})
+```
+
+### 3\. Capture Event
+
+```ruby
+# After your LLM call
+posthog.capture({
+    distinct_id: 'user_123',
+    event: '$ai_generation',
+    properties: {
+    '$ai_trace_id' => 'trace_id_here',
+    '$ai_session_id' => 'conversation-abc', # optional: groups traces into one session
+    '$ai_model' => 'gpt-5-mini',
+    '$ai_provider' => 'openai',
+    '$ai_input_tokens' => 10,
+    '$ai_output_tokens' => 20,
+    '$ai_latency' => 1.5
+    # For streaming responses, also include:
+    # '$ai_stream' => true,
+    # '$ai_time_to_first_token' => 0.25
+    }
+})
+```
+
+## PHP
+
+### 1\. Install
+
+```bash
+composer require "posthog/posthog-php:^4.0"
+```
+
+### 2\. Initialize PostHog
+
+```php
+<?php
+require_once __DIR__ . '/vendor/autoload.php';
+use PostHog\PostHog;
+
+PostHog::init('<ph_project_token>', [
+    'host' => 'https://us.i.posthog.com'
+]);
+```
+
+### 3\. Capture Event
+
+```php
+// After your LLM call
+PostHog::capture([
+    'distinctId' => 'user_123',
+    'event' => '$ai_generation',
+    'properties' => [
         '$ai_trace_id' => 'trace_id_here',
-        '$ai_session_id' => 'conversation-abc', # optional: groups traces into one session
+        '$ai_session_id' => 'conversation-abc', // optional: groups traces into one session
         '$ai_model' => 'gpt-5-mini',
         '$ai_provider' => 'openai',
         '$ai_input_tokens' => 10,
         '$ai_output_tokens' => 20,
         '$ai_latency' => 1.5
-        # For streaming responses, also include:
-        # '$ai_stream' => true,
-        # '$ai_time_to_first_token' => 0.25
-        }
-    })
-    ```
-
-    ## PHP
-
-    ### 1\. Install
-
-    ```bash
-    composer require "posthog/posthog-php:^4.0"
-    ```
-
-    ### 2\. Initialize PostHog
-
-    ```php
-    <?php
-    require_once __DIR__ . '/vendor/autoload.php';
-    use PostHog\PostHog;
-    
-    PostHog::init('<ph_project_token>', [
-        'host' => 'https://us.i.posthog.com'
-    ]);
-    ```
-
-    ### 3\. Capture Event
-
-    ```php
-    // After your LLM call
-    PostHog::capture([
-        'distinctId' => 'user_123',
-        'event' => '$ai_generation',
-        'properties' => [
-            '$ai_trace_id' => 'trace_id_here',
-            '$ai_session_id' => 'conversation-abc', // optional: groups traces into one session
-            '$ai_model' => 'gpt-5-mini',
-            '$ai_provider' => 'openai',
-            '$ai_input_tokens' => 10,
-            '$ai_output_tokens' => 20,
-            '$ai_latency' => 1.5
-            // For streaming responses, also include:
-            // '$ai_stream' => true,
-            // '$ai_time_to_first_token' => 0.25
-        ]
-    ]);
-    ```
-
-    ## Android
-
-    Requires posthog-android 4.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send.
-
-    ### 1\. Install
-
-    ```kotlin
-    dependencies {
-        implementation("com.posthog:posthog-android:4.+")
-    }
-    ```
-
-    ### 2\. Initialize PostHog
-
-    ```kotlin
-    // In your Application's onCreate()
-    val config = PostHogAndroidConfig(
-        projectToken = "<ph_project_token>",
-        host = "https://us.i.posthog.com"
-    )
-    PostHogAndroid.setup(this, config)
-    ```
-
-    ### 3\. Capture Event
-
-    ```kotlin
-    // After your LLM call. Returns the event's uuid, or null if it wasn't queued
-    // (for example, the user opted out).
-    val eventId = PostHog.captureAi(
-        "\$ai_generation",
-        properties = mapOf(
-            "\$ai_trace_id" to "trace_id_here",
-            "\$ai_session_id" to "conversation-abc", // optional: groups traces into one session
-            "\$ai_model" to "gpt-5-mini",
-            "\$ai_provider" to "openai",
-            "\$ai_input" to listOf(mapOf("role" to "user", "content" to "Tell me a fun fact about hedgehogs")),
-            "\$ai_input_tokens" to 10,
-            "\$ai_output_choices" to listOf(mapOf("role" to "assistant", "content" to "Hedgehogs have around 5,000 to 7,000 spines on their backs!")),
-            "\$ai_output_tokens" to 20,
-            "\$ai_latency" to 1.5,
-            // For streaming responses, also include:
-            // "\$ai_stream" to true,
-            // "\$ai_time_to_first_token" to 0.25,
-        ),
-    )
-    ```
-
-    ## iOS
-
-    Requires posthog-ios 4.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send.
-
-    ### 1\. Install
-
-    ```swift
-    dependencies: [
-      .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
-    ]
-    ```
-
-    ### 2\. Initialize PostHog
-
-    ```swift
-    let config = PostHogConfig(
-        projectToken: "<ph_project_token>",
-        host: "https://us.i.posthog.com"
-    )
-    PostHogSDK.shared.setup(config)
-    ```
-
-    ### 3\. Capture Event
-
-    ```swift
-    // After your LLM call. Returns the event's UUID, or nil if it wasn't queued
-    // (for example, the user opted out).
-    let eventId = PostHogSDK.shared.captureAi(
-        "$ai_generation",
-        properties: [
-            "$ai_trace_id": "trace_id_here",
-            "$ai_session_id": "conversation-abc", // optional: groups traces into one session
-            "$ai_model": "gpt-5-mini",
-            "$ai_provider": "openai",
-            "$ai_input": [["role": "user", "content": "Tell me a fun fact about hedgehogs"]],
-            "$ai_input_tokens": 10,
-            "$ai_output_choices": [["role": "assistant", "content": "Hedgehogs have around 5,000 to 7,000 spines on their backs!"]],
-            "$ai_output_tokens": 20,
-            "$ai_latency": 1.5,
-            // For streaming responses, also include:
-            // "$ai_stream": true,
-            // "$ai_time_to_first_token": 0.25,
-        ]
-    )
-    ```
-
-    ## Flutter
-
-    Requires posthog\_flutter 6.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send. On web, `captureAi` sends nothing and returns `null`.
-
-    ### 1\. Install
-
-    ```yaml
-    dependencies:
-      posthog_flutter: ^6.0.0
-    ```
-
-    ### 2\. Initialize PostHog
-
-    ```dart
-    final config = PostHogConfig('<ph_project_token>')
-      ..host = 'https://us.i.posthog.com';
-    await Posthog().setup(config);
-    ```
-
-    ### 3\. Capture Event
-
-    ```dart
-    // After your LLM call. Returns the event's UUID, or null if it wasn't queued
-    // (for example, the user opted out).
-    final eventId = await Posthog().captureAi(
-      eventName: r'$ai_generation',
-      properties: {
-        r'$ai_trace_id': 'trace_id_here',
-        r'$ai_session_id': 'conversation-abc', // optional: groups traces into one session
-        r'$ai_model': 'gpt-5-mini',
-        r'$ai_provider': 'openai',
-        r'$ai_input': [
-          {'role': 'user', 'content': 'Tell me a fun fact about hedgehogs'},
-        ],
-        r'$ai_input_tokens': 10,
-        r'$ai_output_choices': [
-          {'role': 'assistant', 'content': 'Hedgehogs have around 5,000 to 7,000 spines on their backs!'},
-        ],
-        r'$ai_output_tokens': 20,
-        r'$ai_latency': 1.5,
         // For streaming responses, also include:
-        // r'$ai_stream': true,
-        // r'$ai_time_to_first_token': 0.25,
-      },
-    );
-    ```
+        // '$ai_stream' => true,
+        // '$ai_time_to_first_token' => 0.25
+    ]
+]);
+```
 
-2.  2
+## Android
 
-    ## Event properties
+Requires posthog-android 4.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send.
 
-    Each event type has specific properties. See the tabs below for detailed property documentation for each event type.
+### 1\. Install
 
-    ## Generation
+```kotlin
+dependencies {
+    implementation("com.posthog:posthog-android:4.+")
+}
+```
 
-    A generation is a single call to an LLM.
+### 2\. Initialize PostHog
 
-    **Event name**: `$ai_generation`
+```kotlin
+// In your Application's onCreate()
+val config = PostHogAndroidConfig(
+    projectToken = "<ph_project_token>",
+    host = "https://us.i.posthog.com"
+)
+PostHogAndroid.setup(this, config)
+```
 
-    ### Core properties
+### 3\. Capture Event
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_trace_id` | The trace ID (a UUID to group AI events) like `conversation_id` Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
-    | `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
-    | `$ai_span_id` | *(Optional)* Unique identifier for this generation |
-    | `$ai_span_name` | *(Optional)* Name given to this generation Example: `summarize_text` |
-    | `$ai_parent_id` | *(Optional)* Parent span ID for tree view grouping |
-    | `$ai_model` | The model used Example: `gpt-5-mini` |
-    | `$ai_provider` | The LLM provider Example: `openai`, `anthropic`, `gemini` |
-    | `$ai_input` | List of messages sent to the LLM. Each message should have a `role` property with one of: `"user"`, `"system"`, or `"assistant"` Example: ```json [ { "role": "user", "content": [ { "type": "text", "text": "What's in this image?" }, { "type": "image", "image": "https://example.com/image.jpg" }, { "type": "function", "function": { "name": "get_weather", "arguments": { "location": "San Francisco" } } } ] } ] ``` |
-    | `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
-    | `$ai_output_choices` | List of response choices from the LLM. Each choice should have a `role` property with one of: `"user"`, `"system"`, or `"assistant"` Example: ```json [ { "role": "assistant", "content": [ { "type": "text", "text": "I can see a hedgehog in the image." }, { "type": "function", "function": { "name": "get_weather", "arguments": { "location": "San Francisco" } } } ] } ] ``` |
-    | `$ai_output_tokens` | The number of tokens in the output (often found in response.usage) |
-    | `$ai_latency` | *(Optional)* The latency of the LLM call in seconds |
-    | `$ai_time_to_first_token` | *(Optional)* Time to first token in seconds. Only applicable for streaming responses. |
-    | `$ai_http_status` | *(Optional)* The HTTP status code of the response |
-    | `$ai_base_url` | *(Optional)* The base URL of the LLM provider Example: `https://api.openai.com/v1` |
-    | `$ai_request_url` | *(Optional)* The full URL of the request made to the LLM API Example: `https://api.openai.com/v1/chat/completions` |
-    | `$ai_is_error` | *(Optional)* Boolean to indicate if the request was an error |
-    | `$ai_error` | *(Optional)* The error message or object |
-    | `$ai_stop_reason` | *(Optional)* The reason the model stopped generating tokens Example: `end_turn`, `stop`, `max_tokens`, `tool_use` |
+```kotlin
+// After your LLM call. Returns the event's uuid, or null if it wasn't queued
+// (for example, the user opted out).
+val eventId = PostHog.captureAi(
+    "\$ai_generation",
+    properties = mapOf(
+        "\$ai_trace_id" to "trace_id_here",
+        "\$ai_session_id" to "conversation-abc", // optional: groups traces into one session
+        "\$ai_model" to "gpt-5-mini",
+        "\$ai_provider" to "openai",
+        "\$ai_input" to listOf(mapOf("role" to "user", "content" to "Tell me a fun fact about hedgehogs")),
+        "\$ai_input_tokens" to 10,
+        "\$ai_output_choices" to listOf(mapOf("role" to "assistant", "content" to "Hedgehogs have around 5,000 to 7,000 spines on their backs!")),
+        "\$ai_output_tokens" to 20,
+        "\$ai_latency" to 1.5,
+        // For streaming responses, also include:
+        // "\$ai_stream" to true,
+        // "\$ai_time_to_first_token" to 0.25,
+    ),
+)
+```
 
-    ### Cost properties
+## iOS
 
-    Cost properties are optional as we can automatically calculate them from model and token counts. If you want, you can provide your own cost properties or custom pricing instead.
+Requires posthog-ios 4.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send.
 
-    #### Pre-calculated costs
+### 1\. Install
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_input_cost_usd` | *(Optional)* The cost in USD of the input tokens |
-    | `$ai_output_cost_usd` | *(Optional)* The cost in USD of the output tokens |
-    | `$ai_request_cost_usd` | *(Optional)* The cost in USD for the requests |
-    | `$ai_web_search_cost_usd` | *(Optional)* The cost in USD for the web searches |
-    | `$ai_total_cost_usd` | *(Optional)* The total cost in USD (sum of all cost components) |
-    | `$ai_cost_passthrough` | *(Optional)* Set this when your provider reports the real cost, such as an LLM gateway. We keep your `$ai_total_cost_usd` and leave the input and output costs unset. |
+```swift
+dependencies: [
+  .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
+]
+```
 
-    #### Custom pricing
+### 2\. Initialize PostHog
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_input_token_price` | *(Optional)* Price per input token (used to calculate `$ai_input_cost_usd`) |
-    | `$ai_output_token_price` | *(Optional)* Price per output token (used to calculate `$ai_output_cost_usd`) |
-    | `$ai_cache_read_token_price` | *(Optional)* Price per cached token read |
-    | `$ai_cache_write_token_price` | *(Optional)* Price per cached token write. For custom Anthropic pricing, this applies to both cache TTLs unless `$ai_cache_write_1h_token_price` is set. |
-    | `$ai_cache_write_1h_token_price` | *(Optional)* Price per token written to Anthropic's 1-hour cache. Takes precedence over `$ai_cache_write_token_price` for 1-hour writes. |
-    | `$ai_request_price` | *(Optional)* Price per request |
-    | `$ai_request_count` | *(Optional)* Number of requests (defaults to 1 if `$ai_request_price` is set) |
-    | `$ai_web_search_price` | *(Optional)* Price per web search |
-    | `$ai_web_search_count` | *(Optional)* Number of web searches performed |
+```swift
+let config = PostHogConfig(
+    projectToken: "<ph_project_token>",
+    host: "https://us.i.posthog.com"
+)
+PostHogSDK.shared.setup(config)
+```
 
-    ### Cache properties
+### 3\. Capture Event
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_cache_read_input_tokens` | *(Optional)* Number of tokens read from cache |
-    | `$ai_cache_creation_input_tokens` | *(Optional)* Number of tokens written to cache For Anthropic events, PostHog uses the TTL-specific counts instead of this aggregate when both are present. The aggregate should equal their sum. If either count is missing, PostHog uses the aggregate. Built-in Gemini pricing uses normal input rates for cache writes and does not estimate cache storage fees. Custom pricing can override these rates. |
-    | `$ai_cache_creation_5m_input_tokens` | *(Optional)* Number of tokens written to Anthropic's 5-minute cache |
-    | `$ai_cache_creation_1h_input_tokens` | *(Optional)* Number of tokens written to Anthropic's 1-hour cache |
-    | `$ai_cache_reporting_exclusive` | *(Optional)* Whether cache tokens are excluded from `$ai_input_tokens`. When `true`, cache tokens are separate from input tokens. When `false`, input tokens already include cache tokens. Defaults to `true` for Anthropic provider or Claude models, `false` otherwise. |
+```swift
+// After your LLM call. Returns the event's UUID, or nil if it wasn't queued
+// (for example, the user opted out).
+let eventId = PostHogSDK.shared.captureAi(
+    "$ai_generation",
+    properties: [
+        "$ai_trace_id": "trace_id_here",
+        "$ai_session_id": "conversation-abc", // optional: groups traces into one session
+        "$ai_model": "gpt-5-mini",
+        "$ai_provider": "openai",
+        "$ai_input": [["role": "user", "content": "Tell me a fun fact about hedgehogs"]],
+        "$ai_input_tokens": 10,
+        "$ai_output_choices": [["role": "assistant", "content": "Hedgehogs have around 5,000 to 7,000 spines on their backs!"]],
+        "$ai_output_tokens": 20,
+        "$ai_latency": 1.5,
+        // For streaming responses, also include:
+        // "$ai_stream": true,
+        // "$ai_time_to_first_token": 0.25,
+    ]
+)
+```
 
-    ### Model parameters
+## Flutter
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_temperature` | *(Optional)* Temperature parameter used in the LLM request |
-    | `$ai_stream` | *(Optional)* Whether the response was streamed |
-    | `$ai_max_tokens` | *(Optional)* Maximum tokens setting for the LLM response |
-    | `$ai_tools` | *(Optional)* Tools/functions available to the LLM Example: ```json [ { "type": "function", "function": { "name": "get_weather", "parameters": {} } } ] ``` |
+Requires posthog\_flutter 6.0 or later. `captureAi` sends events to PostHog's AI endpoint, which accepts much larger events than `capture`. The SDK doesn't redact prompts or outputs, so use `beforeSend` to remove anything you don't want to send. On web, `captureAi` sends nothing and returns `null`.
 
-    ## Trace
+### 1\. Install
 
-    A trace is a group that contains multiple spans, generations, and embeddings. Traces can be manually sent as events or appear as pseudo-events automatically created from child events.
+```yaml
+dependencies:
+  posthog_flutter: ^6.0.0
+```
 
-    **Event name**: `$ai_trace`
+### 2\. Initialize PostHog
 
-    ### Core properties
+```dart
+final config = PostHogConfig('<ph_project_token>')
+  ..host = 'https://us.i.posthog.com';
+await Posthog().setup(config);
+```
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_trace_id` | The trace ID (a UUID to group related AI events together) Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
-    | `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `session-abc-123`, `conv-user-456` |
-    | `$ai_input_state` | The input of the whole trace Example: ```json [ { "role": "user", "content": "What's the weather in SF?" } ] ``` or any JSON-serializable state |
-    | `$ai_output_state` | The output of the whole trace Example: ```json [ { "role": "assistant", "content": "The weather in San Francisco is..." } ] ``` or any JSON-serializable state |
-    | `$ai_latency` | *(Optional)* The latency of the trace in seconds |
-    | `$ai_span_name` | *(Optional)* The name of the trace Example: `chat_completion`, `rag_pipeline` |
-    | `$ai_is_error` | *(Optional)* Boolean to indicate if the trace encountered an error |
-    | `$ai_error` | *(Optional)* The error message or object if the trace failed |
+### 3\. Capture Event
 
-    ### Pseudo-trace Events
+```dart
+// After your LLM call. Returns the event's UUID, or null if it wasn't queued
+// (for example, the user opted out).
+final eventId = await Posthog().captureAi(
+  eventName: r'$ai_generation',
+  properties: {
+    r'$ai_trace_id': 'trace_id_here',
+    r'$ai_session_id': 'conversation-abc', // optional: groups traces into one session
+    r'$ai_model': 'gpt-5-mini',
+    r'$ai_provider': 'openai',
+    r'$ai_input': [
+      {'role': 'user', 'content': 'Tell me a fun fact about hedgehogs'},
+    ],
+    r'$ai_input_tokens': 10,
+    r'$ai_output_choices': [
+      {'role': 'assistant', 'content': 'Hedgehogs have around 5,000 to 7,000 spines on their backs!'},
+    ],
+    r'$ai_output_tokens': 20,
+    r'$ai_latency': 1.5,
+    // For streaming responses, also include:
+    // r'$ai_stream': true,
+    // r'$ai_time_to_first_token': 0.25,
+  },
+);
+```
 
-    When you send generation (`$ai_generation`), span (`$ai_span`), or embedding (`$ai_embedding`) events with a `$ai_trace_id`, PostHog automatically creates a pseudo-trace event that appears in the dashboard as a parent grouping. These pseudo-traces:
+## Event properties
 
-    -   Are not actual events in your data
-    -   Automatically aggregate metrics from child events (latency, tokens, costs)
-    -   Provide a hierarchical view of your AI operations
-    -   Do not require sending an explicit `$ai_trace` event
+Each event type has specific properties. See the tabs below for detailed property documentation for each event type.
 
-    This means you can either:
+## Generation
 
-    1.  Send explicit `$ai_trace` events to control the trace metadata
-    2.  Let PostHog automatically create pseudo-traces from your generation/span events
+A generation is a single call to an LLM.
 
-    ## Span
+**Event name**: `$ai_generation`
 
-    A span is a single action within your application, such as a function call or vector database search.
+### Core properties
 
-    **Event name**: `$ai_span`
+| Property | Description |
+| --- | --- |
+| `$ai_trace_id` | The trace ID (a UUID to group AI events) like `conversation_id` Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
+| `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
+| `$ai_span_id` | *(Optional)* Unique identifier for this generation |
+| `$ai_span_name` | *(Optional)* Name given to this generation Example: `summarize_text` |
+| `$ai_parent_id` | *(Optional)* Parent span ID for tree view grouping |
+| `$ai_model` | The model used Example: `gpt-5-mini` |
+| `$ai_provider` | The LLM provider Example: `openai`, `anthropic`, `gemini` |
+| `$ai_input` | List of messages sent to the LLM. Each message should have a `role` property with one of: `"user"`, `"system"`, or `"assistant"` Example: ```json [ { "role": "user", "content": [ { "type": "text", "text": "What's in this image?" }, { "type": "image", "image": "https://example.com/image.jpg" }, { "type": "function", "function": { "name": "get_weather", "arguments": { "location": "San Francisco" } } } ] } ] ``` |
+| `$ai_input_tokens` | The number of tokens in the input (often found in response.usage) |
+| `$ai_output_choices` | List of response choices from the LLM. Each choice should have a `role` property with one of: `"user"`, `"system"`, or `"assistant"` Example: ```json [ { "role": "assistant", "content": [ { "type": "text", "text": "I can see a hedgehog in the image." }, { "type": "function", "function": { "name": "get_weather", "arguments": { "location": "San Francisco" } } } ] } ] ``` |
+| `$ai_output_tokens` | The number of tokens in the output (often found in response.usage) |
+| `$ai_latency` | *(Optional)* The latency of the LLM call in seconds |
+| `$ai_time_to_first_token` | *(Optional)* Time to first token in seconds. Only applicable for streaming responses. |
+| `$ai_http_status` | *(Optional)* The HTTP status code of the response |
+| `$ai_base_url` | *(Optional)* The base URL of the LLM provider Example: `https://api.openai.com/v1` |
+| `$ai_request_url` | *(Optional)* The full URL of the request made to the LLM API Example: `https://api.openai.com/v1/chat/completions` |
+| `$ai_is_error` | *(Optional)* Boolean to indicate if the request was an error |
+| `$ai_error` | *(Optional)* The error message or object |
+| `$ai_stop_reason` | *(Optional)* The reason the model stopped generating tokens Example: `end_turn`, `stop`, `max_tokens`, `tool_use` |
 
-    ### Core properties
+### Cost properties
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_trace_id` | The trace ID (a UUID to group related AI events together) Must contain only letters, numbers, and the following characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
-    | `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
-    | `$ai_span_id` | *(Optional)* Unique identifier for this span Example: `bdf42359-9364-4db7-8958-c001f28c9255` |
-    | `$ai_span_name` | *(Optional)* The name of the span Example: `vector_search`, `data_retrieval`, `tool_call` |
-    | `$ai_parent_id` | *(Optional)* Parent ID for tree view grouping (`trace_id` or another `span_id`) Example: `537b7988-0186-494f-a313-77a5a8f7db26` |
-    | `$ai_input_state` | The input state of the span Example: ```json { "query": "search for documents about hedgehogs" } ``` or any JSON-serializable state |
-    | `$ai_output_state` | The output state of the span Example: ```json { "results": ["doc1", "doc2"], "count": 2 } ``` or any JSON-serializable state |
-    | `$ai_latency` | *(Optional)* The latency of the span in seconds Example: `0.361` |
-    | `$ai_is_error` | *(Optional)* Boolean to indicate if the span encountered an error |
-    | `$ai_error` | *(Optional)* The error message or object if the span failed Example: ```json { "message": "Connection timeout", "code": "TIMEOUT" } ``` |
+Cost properties are optional as we can automatically calculate them from model and token counts. If you want, you can provide your own cost properties or custom pricing instead.
 
-    ## Embedding
+#### Pre-calculated costs
 
-    An embedding is a single call to an embedding model to convert text into a vector representation.
+| Property | Description |
+| --- | --- |
+| `$ai_input_cost_usd` | *(Optional)* The cost in USD of the input tokens |
+| `$ai_output_cost_usd` | *(Optional)* The cost in USD of the output tokens |
+| `$ai_request_cost_usd` | *(Optional)* The cost in USD for the requests |
+| `$ai_web_search_cost_usd` | *(Optional)* The cost in USD for the web searches |
+| `$ai_total_cost_usd` | *(Optional)* The total cost in USD (sum of all cost components) |
+| `$ai_cost_passthrough` | *(Optional)* Set this when your provider reports the real cost, such as an LLM gateway. We keep your `$ai_total_cost_usd` and leave the input and output costs unset. |
 
-    **Event name**: `$ai_embedding`
+#### Custom pricing
 
-    ### Core properties
+| Property | Description |
+| --- | --- |
+| `$ai_input_token_price` | *(Optional)* Price per input token (used to calculate `$ai_input_cost_usd`) |
+| `$ai_output_token_price` | *(Optional)* Price per output token (used to calculate `$ai_output_cost_usd`) |
+| `$ai_cache_read_token_price` | *(Optional)* Price per cached token read |
+| `$ai_cache_write_token_price` | *(Optional)* Price per cached token write. For custom Anthropic pricing, this applies to both cache TTLs unless `$ai_cache_write_1h_token_price` is set. |
+| `$ai_cache_write_1h_token_price` | *(Optional)* Price per token written to Anthropic's 1-hour cache. Takes precedence over `$ai_cache_write_token_price` for 1-hour writes. |
+| `$ai_request_price` | *(Optional)* Price per request |
+| `$ai_request_count` | *(Optional)* Number of requests (defaults to 1 if `$ai_request_price` is set) |
+| `$ai_web_search_price` | *(Optional)* Price per web search |
+| `$ai_web_search_count` | *(Optional)* Number of web searches performed |
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_trace_id` | The trace ID (a UUID to group related AI events together). Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
-    | `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
-    | `$ai_span_id` | *(Optional)* Unique identifier for this embedding operation |
-    | `$ai_span_name` | *(Optional)* Name given to this embedding operation Example: `embed_user_query`, `index_document` |
-    | `$ai_parent_id` | *(Optional)* Parent span ID for tree-view grouping |
-    | `$ai_model` | The embedding model used Example: `text-embedding-3-small`, `text-embedding-ada-002` |
-    | `$ai_provider` | The LLM provider Example: `openai`, `cohere`, `voyage` |
-    | `$ai_input` | The text to embed Example: `"Tell me a fun fact about hedgehogs"` or array of strings for batch embeddings |
-    | `$ai_input_tokens` | The number of tokens in the input |
-    | `$ai_latency` | *(Optional)* The latency of the embedding call in seconds |
-    | `$ai_http_status` | *(Optional)* The HTTP status code of the response |
-    | `$ai_base_url` | *(Optional)* The base URL of the LLM provider Example: `https://api.openai.com/v1` |
-    | `$ai_request_url` | *(Optional)* The full URL of the request made to the embedding API Example: `https://api.openai.com/v1/embeddings` |
-    | `$ai_is_error` | *(Optional)* Boolean to indicate if the request was an error |
-    | `$ai_error` | *(Optional)* The error message or object if the embedding failed |
+### Cache properties
 
-    ### Cost properties
+| Property | Description |
+| --- | --- |
+| `$ai_cache_read_input_tokens` | *(Optional)* Number of tokens read from cache |
+| `$ai_cache_creation_input_tokens` | *(Optional)* Number of tokens written to cache For Anthropic events, PostHog uses the TTL-specific counts instead of this aggregate when both are present. The aggregate should equal their sum. If either count is missing, PostHog uses the aggregate. Built-in Gemini pricing uses normal input rates for cache writes and does not estimate cache storage fees. Custom pricing can override these rates. |
+| `$ai_cache_creation_5m_input_tokens` | *(Optional)* Number of tokens written to Anthropic's 5-minute cache |
+| `$ai_cache_creation_1h_input_tokens` | *(Optional)* Number of tokens written to Anthropic's 1-hour cache |
+| `$ai_cache_reporting_exclusive` | *(Optional)* Whether cache tokens are excluded from `$ai_input_tokens`. When `true`, cache tokens are separate from input tokens. When `false`, input tokens already include cache tokens. Defaults to `true` for Anthropic provider or Claude models, `false` otherwise. |
 
-    Cost properties are optional as we can automatically calculate them from model and token counts. If you want, you can provide your own cost property instead.
+### Model parameters
 
-    | Property | Description |
-    | --- | --- |
-    | `$ai_input_cost_usd` | *(Optional)* Cost in USD for input tokens |
-    | `$ai_output_cost_usd` | *(Optional)* Cost in USD for output tokens (usually 0 for embeddings) |
-    | `$ai_total_cost_usd` | *(Optional)* Total cost in USD |
+| Property | Description |
+| --- | --- |
+| `$ai_temperature` | *(Optional)* Temperature parameter used in the LLM request |
+| `$ai_stream` | *(Optional)* Whether the response was streamed |
+| `$ai_max_tokens` | *(Optional)* Maximum tokens setting for the LLM response |
+| `$ai_tools` | *(Optional)* Tools/functions available to the LLM Example: ```json [ { "type": "function", "function": { "name": "get_weather", "parameters": {} } } ] ``` |
 
-3.  ## Verify traces and generations
+## Trace
 
-    Recommended
+A trace is a group that contains multiple spans, generations, and embeddings. Traces can be manually sent as events or appear as pseudo-events automatically created from child events.
 
-    *Confirm LLM events are being sent to PostHog*
+**Event name**: `$ai_trace`
 
-    Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
+### Core properties
 
-    ![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
+| Property | Description |
+| --- | --- |
+| `$ai_trace_id` | The trace ID (a UUID to group related AI events together) Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
+| `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `session-abc-123`, `conv-user-456` |
+| `$ai_input_state` | The input of the whole trace Example: ```json [ { "role": "user", "content": "What's the weather in SF?" } ] ``` or any JSON-serializable state |
+| `$ai_output_state` | The output of the whole trace Example: ```json [ { "role": "assistant", "content": "The weather in San Francisco is..." } ] ``` or any JSON-serializable state |
+| `$ai_latency` | *(Optional)* The latency of the trace in seconds |
+| `$ai_span_name` | *(Optional)* The name of the trace Example: `chat_completion`, `rag_pipeline` |
+| `$ai_is_error` | *(Optional)* Boolean to indicate if the trace encountered an error |
+| `$ai_error` | *(Optional)* The error message or object if the trace failed |
 
-    [Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
+### Pseudo-trace Events
 
-4.  3
+When you send generation (`$ai_generation`), span (`$ai_span`), or embedding (`$ai_embedding`) events with a `$ai_trace_id`, PostHog automatically creates a pseudo-trace event that appears in the dashboard as a parent grouping. These pseudo-traces:
 
-    ## Next steps
+-   Are not actual events in your data
+-   Automatically aggregate metrics from child events (latency, tokens, costs)
+-   Provide a hierarchical view of your AI operations
+-   Do not require sending an explicit `$ai_trace` event
 
-    Recommended
+This means you can either:
 
-    Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+1.  Send explicit `$ai_trace` events to control the trace metadata
+2.  Let PostHog automatically create pseudo-traces from your generation/span events
 
-    | Resource | Description |
-    | --- | --- |
-    | [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
-    | [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
-    | [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
-    | [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
-    | [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |
+## Span
+
+A span is a single action within your application, such as a function call or vector database search.
+
+**Event name**: `$ai_span`
+
+### Core properties
+
+| Property | Description |
+| --- | --- |
+| `$ai_trace_id` | The trace ID (a UUID to group related AI events together) Must contain only letters, numbers, and the following characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
+| `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
+| `$ai_span_id` | *(Optional)* Unique identifier for this span Example: `bdf42359-9364-4db7-8958-c001f28c9255` |
+| `$ai_span_name` | *(Optional)* The name of the span Example: `vector_search`, `data_retrieval`, `tool_call` |
+| `$ai_parent_id` | *(Optional)* Parent ID for tree view grouping (`trace_id` or another `span_id`) Example: `537b7988-0186-494f-a313-77a5a8f7db26` |
+| `$ai_input_state` | The input state of the span Example: ```json { "query": "search for documents about hedgehogs" } ``` or any JSON-serializable state |
+| `$ai_output_state` | The output state of the span Example: ```json { "results": ["doc1", "doc2"], "count": 2 } ``` or any JSON-serializable state |
+| `$ai_latency` | *(Optional)* The latency of the span in seconds Example: `0.361` |
+| `$ai_is_error` | *(Optional)* Boolean to indicate if the span encountered an error |
+| `$ai_error` | *(Optional)* The error message or object if the span failed Example: ```json { "message": "Connection timeout", "code": "TIMEOUT" } ``` |
+
+## Embedding
+
+An embedding is a single call to an embedding model to convert text into a vector representation.
+
+**Event name**: `$ai_embedding`
+
+### Core properties
+
+| Property | Description |
+| --- | --- |
+| `$ai_trace_id` | The trace ID (a UUID to group related AI events together). Must contain only letters, numbers, and special characters: `-`, `_`, `~`, `.`, `@`, `(`, `)`, `!`, `'`, `:`, `\|` Example: `d9222e05-8708-41b8-98ea-d4a21849e761` |
+| `$ai_session_id` | *(Optional)* Groups related traces into a session, which is what the Sessions tab reads. Set it if your product has multi-turn conversations. A workload that finishes in a single trace does not need it. Send it as null to say so explicitly, which tells the instrumentation checklist the workload is complete rather than missing a session id. Example: `session-abc-123`, `conv-user-456` |
+| `$ai_span_id` | *(Optional)* Unique identifier for this embedding operation |
+| `$ai_span_name` | *(Optional)* Name given to this embedding operation Example: `embed_user_query`, `index_document` |
+| `$ai_parent_id` | *(Optional)* Parent span ID for tree-view grouping |
+| `$ai_model` | The embedding model used Example: `text-embedding-3-small`, `text-embedding-ada-002` |
+| `$ai_provider` | The LLM provider Example: `openai`, `cohere`, `voyage` |
+| `$ai_input` | The text to embed Example: `"Tell me a fun fact about hedgehogs"` or array of strings for batch embeddings |
+| `$ai_input_tokens` | The number of tokens in the input |
+| `$ai_latency` | *(Optional)* The latency of the embedding call in seconds |
+| `$ai_http_status` | *(Optional)* The HTTP status code of the response |
+| `$ai_base_url` | *(Optional)* The base URL of the LLM provider Example: `https://api.openai.com/v1` |
+| `$ai_request_url` | *(Optional)* The full URL of the request made to the embedding API Example: `https://api.openai.com/v1/embeddings` |
+| `$ai_is_error` | *(Optional)* Boolean to indicate if the request was an error |
+| `$ai_error` | *(Optional)* The error message or object if the embedding failed |
+
+### Cost properties
+
+Cost properties are optional as we can automatically calculate them from model and token counts. If you want, you can provide your own cost property instead.
+
+| Property | Description |
+| --- | --- |
+| `$ai_input_cost_usd` | *(Optional)* Cost in USD for input tokens |
+| `$ai_output_cost_usd` | *(Optional)* Cost in USD for output tokens (usually 0 for embeddings) |
+| `$ai_total_cost_usd` | *(Optional)* Total cost in USD |
+
+## Verify traces and generations
+
+Recommended
+
+*Confirm LLM events are being sent to PostHog*
+
+Let's make sure LLM events are being captured and sent to PostHog. Under **AI Observability**, you should see rows of data appear in the **Traces** and **Generations** tabs.
+
+![LLM generations in PostHog](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250807_syne_ecd0801880.png)
+
+[Check for LLM events in PostHog](https://app.posthog.com/ai-observability/generations)
+
+## Next steps
+
+Recommended
+
+Now that you're capturing AI conversations, continue with the resources below to learn what else AI Observability enables within the PostHog platform.
+
+| Resource | Description |
+| --- | --- |
+| [Basics](https://posthog.com/docs/ai-observability/basics.md) | Learn the basics of how LLM calls become events in PostHog. |
+| [Generations](https://posthog.com/docs/ai-observability/generations.md) | Read about the `$ai_generation` event and its properties. |
+| [Traces](https://posthog.com/docs/ai-observability/traces.md) | Explore the trace hierarchy and how to use it to debug LLM calls. |
+| [Spans](https://posthog.com/docs/ai-observability/spans.md) | Review spans and their role in representing individual operations. |
+| [Analyze LLM performance](https://posthog.com/docs/ai-observability/dashboard.md) | Learn how to create dashboards to analyze LLM performance. |
 
 ## Large events
 

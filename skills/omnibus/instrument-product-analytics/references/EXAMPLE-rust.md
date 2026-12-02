@@ -14,11 +14,11 @@ This is an [Axum](https://github.com/tokio-rs/axum) example demonstrating PostHo
 ## Features
 
 - **Product analytics**: Track user events and behaviors
-- **User identification**: Associate events with users via person properties (`$set`); signed-out visitors get a random id and anonymous events
+- **User identification**: Associate events with a stable UUID via person properties (`$set`), while signed-out visitors get a random cookie UUID and personless events
 - **Feature flags**: Control feature rollouts with PostHog feature flags
-- **Error tracking**: Capture exceptions with `capture_exception`
+- **Error tracking**: Capture exceptions with `capture_exception_with`
 - **Server-side tracking**: All tracking happens server-side with the async Rust SDK
-- **Single client per process**: One PostHog client for the whole app, flushed on shutdown
+- **Single client per process**: One PostHog client for the whole app when configured, flushed on shutdown
 
 > **Note on SDK scope:** the `posthog` server SDK does **not** provide an
 > `alias` helper, surveys, or session replay. This example does not scaffold or
@@ -54,63 +54,72 @@ rust/
 ├── .env.example        # Environment variable template
 ├── .gitignore          # Ignores /target and .env
 └── src/
-    └── main.rs         # Axum app: client init, routes, identify, events, flags, errors
+    └── main.rs         # Axum app: optional client init, routes, identify, events, flags, errors
 ```
 
 ## Key integration points
 
-### PostHog client init (src/main.rs)
+### PostHog client init and configuration (src/main.rs)
 
-Build **one client per process** and share it through Axum state as an `Arc<Client>`. Never construct a new client per request.
-
-```rust
-let options = ClientOptions::from((token.as_str(), host.as_str()));
-let client: Arc<Client> = Arc::new(posthog::client(options).await);
-
-let app = Router::new()
-    // ...routes...
-    .with_state(client.clone());
-```
-
-### Configuration from the environment (src/main.rs)
-
-Read the token and host from the environment so secrets never live in source. A blank token logs a clear warning and the app still boots — fail loudly, but never break the app.
+Read `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` optionally from the environment so secrets never live in source. When `POSTHOG_PROJECT_TOKEN` is missing or empty, log a warning outside production and store `None` in Axum state rather than calling `posthog::client` with a blank key. When configured, build **one client per process** and share it as `Option<Arc<Client>>`.
 
 ```rust
-let token = std::env::var("POSTHOG_PROJECT_TOKEN").unwrap_or_default();
+let token = std::env::var("POSTHOG_PROJECT_TOKEN")
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty());
+
 let host = std::env::var("POSTHOG_HOST")
-    .unwrap_or_else(|_| "https://us.i.posthog.com".to_string());
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+    .unwrap_or_else(|| "https://us.i.posthog.com".to_string());
 
-if token.trim().is_empty() {
-    tracing::warn!("POSTHOG_PROJECT_TOKEN is not set. PostHog events will NOT be delivered.");
-}
+let posthog_client = match token {
+    Some(token) => {
+        let options = ClientOptions::from((token.as_str(), host.as_str()));
+        Some(Arc::new(posthog::client(options).await))
+    }
+    None => {
+        if cfg!(debug_assertions)
+            || std::env::var("APP_ENV").as_deref() != Ok("production")
+        {
+            tracing::warn!(
+                "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
+            );
+        }
+        None
+    }
+};
 ```
-
-The `(api_key, host)` tuple converts into `ClientOptions`, which is how this example applies `POSTHOG_HOST`.
 
 ### User identification (src/main.rs)
 
-The server SDK identifies a user by attaching person properties to a capture with the `$set` property. The distinct id (2nd argument to `Event::new`) is the stable user id and must match the id your frontend `posthog.identify(...)` call uses.
+Validate login input and return `StatusCode::BAD_REQUEST` when empty without setting cookies or capturing events. Map each login account to a stable UUID so `distinct_id` is never raw PII, and include `"email"` or `"username"` in `$set` only when non-empty.
 
 ```rust
-let mut event = Event::new("user_logged_in", &user_id);
-event.insert_prop("$set", serde_json::json!({ "email": email }))?;
-event.insert_prop("login_method", "email")?;
-client.capture(event); // fire-and-forget
+if let Some(client) = &state.posthog {
+    let mut event = Event::new("user_logged_in", &distinct_id);
+    let _ = event.insert_prop("$set", serde_json::Value::Object(person_props));
+    let _ = event.insert_prop("login_method", login_method);
+    client.capture(event);
+}
 ```
 
 ### Signed-out visitors (src/main.rs)
 
-The `visitor` helper returns the cookie jar, the distinct id, and whether the visitor is anonymous. Signed-in users (a `user_id` cookie) keep their stable user id. For everyone else it generates a random UUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and `mark_anonymous` sets `$process_person_profile` to `false` on their events so PostHog does not create a person profile for them. Return the jar from the handler so the cookie reaches the browser.
+The `visitor` helper returns the cookie jar, the distinct id, and whether the visitor is anonymous. Signed-in users (a non-empty `user_id` cookie) keep their stable UUID. For everyone else it generates a random UUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and `mark_anonymous` sets `$process_person_profile` to `false` on their events so PostHog does not create a person profile for them.
 
 ```rust
 let (jar, user_id, anonymous) = visitor(jar);
 
-let mut event = Event::new("burrito_considered", &user_id);
-if anonymous {
-    event.insert_prop("$process_person_profile", false)?;
+if let Some(client) = &state.posthog {
+    let mut event = Event::new("burrito_considered", &user_id);
+    if anonymous {
+        let _ = event.insert_prop("$process_person_profile", false);
+    }
+    client.capture(event);
 }
-client.capture(event);
 ```
 
 Feature flags use the same visitor id, so flag evaluation works for anonymous visitors too.
@@ -118,41 +127,49 @@ Feature flags use the same visitor id, so flag evaluation works for anonymous vi
 ### Event tracking (src/main.rs)
 
 ```rust
-let mut event = Event::new("burrito_considered", &user_id);
-event.insert_prop("total_considerations", count)?;
-mark_anonymous(&mut event, anonymous); // sets $process_person_profile=false when anonymous
-client.capture(event);
+if let Some(client) = &state.posthog {
+    let mut event = Event::new("burrito_considered", &user_id);
+    let _ = event.insert_prop("total_considerations", count);
+    mark_anonymous(&mut event, anonymous);
+    client.capture(event);
+}
 ```
 
 ### Feature flags (src/main.rs)
 
-Evaluate flags once per request with `evaluate_flags(...)`, then read individual flags off the returned snapshot. Avoid the deprecated per-flag helpers.
+Evaluate flags once per request with `evaluate_flags(...)` when PostHog is configured, then read individual flags off the returned snapshot. Avoid the deprecated per-flag helpers.
 
 ```rust
-let flags = client
-    .evaluate_flags(user_id, EvaluateFlagsOptions::default())
-    .await?;
-let show_new_feature = flags.is_enabled("new-dashboard-feature");
+if let Some(client) = &state.posthog {
+    let flags = client
+        .evaluate_flags(user_id, EvaluateFlagsOptions::default())
+        .await?;
+    let show_new_feature = flags.is_enabled("new-dashboard-feature");
+}
 ```
 
 ### Error tracking (src/main.rs)
 
-Unlike some PostHog server SDKs, `posthog` **does** capture exceptions. Report any `std::error::Error` with `capture_exception_with`, attaching the distinct id and context.
+Report any `std::error::Error` with `capture_exception_with`, attaching the distinct id and non-PII context.
 
 ```rust
-let options = CaptureExceptionOptions::new()
-    .distinct_id(user_id)
-    .property("source", "profile_view")?;
-client.capture_exception_with(&err, options).await?;
+if let Some(client) = &state.posthog {
+    let options = CaptureExceptionOptions::new()
+        .distinct_id(user_id)
+        .property("source", "profile_view")?;
+    client.capture_exception_with(&err, options).await?;
+}
 ```
 
 ### Flush and shutdown (src/main.rs)
 
-`capture` is fire-and-forget, so queued events must be flushed before the process exits or they are lost. On graceful shutdown (Ctrl+C), flush and then shut the client down.
+`capture` is fire-and-forget, so queued events must be flushed before the process exits or they are lost. On graceful shutdown (Ctrl+C), flush and shut the client down when configured.
 
 ```rust
-client.flush().await;
-client.shutdown().await;
+if let Some(client) = &state.posthog {
+    client.flush().await;
+    client.shutdown().await;
+}
 ```
 
 ## Learn more
@@ -168,10 +185,10 @@ client.shutdown().await;
 
 ```example
 # Copy this file to `.env` and fill in your values, then export them
-# (e.g. `export $(grep -v '^#' .env | xargs)`) before running the app.
+# before running the app.
 
 # Your PostHog project token (from Project settings).
-POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+POSTHOG_PROJECT_TOKEN=
 
 # PostHog host. Defaults to https://us.i.posthog.com when unset.
 POSTHOG_HOST=https://us.i.posthog.com
@@ -216,21 +233,24 @@ uuid = { version = "1", features = ["v4"] }
 //! A tiny "burrito" web service that mirrors the other PostHog example apps.
 //!
 //! Each route shows one integration point of the `posthog` server SDK:
-//!   * `/`          — home / login page
-//!   * `/login`     — user identification (attach person properties)
-//!   * `/burrito`   — event tracking (`burrito_considered`)
-//!   * `/dashboard` — feature flags (`new-dashboard-feature`, snapshot API)
-//!   * `/profile`   — error tracking (`capture_exception`)
+//!   * `/`          home and login page
+//!   * `/login`     user identification (attach person properties)
+//!   * `/logout`    clear the signed-in session cookie
+//!   * `/burrito`   event tracking (`burrito_considered`)
+//!   * `/dashboard` feature flags (`new-dashboard-feature`, snapshot API)
+//!   * `/profile`   error tracking (`capture_exception_with`)
 //!
-//! The PostHog client is built **once per process** and shared through Axum
-//! state (an `Arc<Client>`). It is never constructed per request.
+//! The PostHog client is built **once per process** when configured and shared
+//! through Axum state (`Option<Arc<Client>>`). It is never constructed per request.
 
+use std::collections::HashMap;
 use std::io::{Error as IoError, ErrorKind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::{
     extract::State,
-    response::{Html, IntoResponse, Redirect},
+    http::StatusCode,
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Form, Router,
 };
@@ -241,42 +261,63 @@ use posthog::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-/// Shared application state. `Arc<Client>` is cheap to clone and lets every
-/// request handler reuse the single process-wide PostHog client.
-type AppState = Arc<Client>;
+/// Shared application state. `Option<Arc<Client>>` is cheap to clone and lets
+/// every request handler reuse the single process-wide PostHog client when configured.
+#[derive(Clone)]
+struct AppState {
+    posthog: Option<Arc<Client>>,
+    users: Arc<Mutex<HashMap<String, String>>>,
+}
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
 
-    // --- Config from the environment (never hardcode secrets) --------------
-    let token = std::env::var("POSTHOG_PROJECT_TOKEN").unwrap_or_default();
+    // Read the project token optionally and never call posthog::client with a blank or default key,
+    // so unconfigured environments skip SDK initialization cleanly.
+    let token = std::env::var("POSTHOG_PROJECT_TOKEN")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+
     let host = std::env::var("POSTHOG_HOST")
-        .unwrap_or_else(|_| "https://us.i.posthog.com".to_string());
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://us.i.posthog.com".to_string());
 
-    // Fail loudly, but don't break the app: a blank token logs a clear warning
-    // and the server still boots (captures simply won't be delivered).
-    if token.trim().is_empty() {
-        tracing::warn!(
-            "POSTHOG_PROJECT_TOKEN is not set. PostHog events will NOT be delivered. \
-             Set it in your environment (see .env.example) to enable analytics."
-        );
-    }
+    let posthog_client = match token {
+        Some(token) => {
+            // One client per process. ClientOptions::from((api_key, host)) configures
+            // both the project token and POSTHOG_HOST.
+            let options = ClientOptions::from((token.as_str(), host.as_str()));
+            Some(Arc::new(posthog::client(options).await))
+        }
+        None => {
+            if cfg!(debug_assertions)
+                || std::env::var("APP_ENV").as_deref() != Ok("production")
+            {
+                tracing::warn!(
+                    "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
+                );
+            }
+            None
+        }
+    };
 
-    // --- One client per process --------------------------------------------
-    // `client()` takes anything convertible into `ClientOptions`. The tuple
-    // form `(api_key, host)` sets both, so we honor POSTHOG_HOST. We build the
-    // client once here and share it via Axum state for the whole process.
-    let options = ClientOptions::from((token.as_str(), host.as_str()));
-    let client: AppState = Arc::new(posthog::client(options).await);
+    let state = AppState {
+        posthog: posthog_client,
+        users: Arc::new(Mutex::new(HashMap::new())),
+    };
 
     let app = Router::new()
         .route("/", get(home))
         .route("/login", post(login))
+        .route("/logout", post(logout))
         .route("/burrito", post(consider_burrito))
         .route("/dashboard", get(dashboard))
         .route("/profile", get(profile))
-        .with_state(client.clone());
+        .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8000")
         .await
@@ -289,30 +330,36 @@ async fn main() {
         .await
         .expect("server error");
 
-    // --- Explicit flush + shutdown -----------------------------------------
     // `capture` is fire-and-forget, so queued events must be flushed before the
     // process exits or they are lost. `shutdown` stops the background worker.
-    tracing::info!("flushing PostHog events before exit...");
-    client.flush().await;
-    client.shutdown().await;
+    if let Some(client) = &state.posthog {
+        tracing::info!("flushing PostHog events before exit...");
+        client.flush().await;
+        client.shutdown().await;
+    }
 }
 
 /// Resolve the distinct id for this request and whether the visitor is anonymous.
 ///
-/// Signed-in users have a `user_id` cookie; that stable id must match the id your
-/// frontend `posthog.identify(...)` uses so server-side and client-side events
+/// Signed-in users have a `user_id` cookie, and that stable UUID must match the id
+/// your frontend `posthog.identify(...)` uses so server-side and client-side events
 /// attribute to the same person.
 ///
 /// Signed-out visitors get a random UUID stored in an `anon_id` cookie, so it is
-/// reused for the rest of the visit instead of every visitor sharing one id. Return
-/// the (possibly updated) jar from the handler so the cookie reaches the browser.
+/// reused for the rest of the visit instead of sharing one fixed id across visitors.
 fn visitor(jar: CookieJar) -> (CookieJar, String, bool) {
-    if let Some(c) = jar.get("user_id") {
-        let id = c.value().to_string();
+    if let Some(id) = jar
+        .get("user_id")
+        .map(|c| c.value().trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
         return (jar, id, false);
     }
-    if let Some(c) = jar.get("anon_id") {
-        let id = c.value().to_string();
+    if let Some(id) = jar
+        .get("anon_id")
+        .map(|c| c.value().trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
         return (jar, id, true);
     }
     let id = Uuid::new_v4().to_string();
@@ -328,9 +375,6 @@ fn mark_anonymous(event: &mut Event, anonymous: bool) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Home / login page
-// ---------------------------------------------------------------------------
 async fn home(jar: CookieJar) -> impl IntoResponse {
     let (jar, user, anonymous) = visitor(jar);
     let status = if anonymous {
@@ -338,16 +382,23 @@ async fn home(jar: CookieJar) -> impl IntoResponse {
     } else {
         "Signed in as"
     };
-    // Escape user-controlled values before putting them in HTML (prevents XSS).
+    let auth_controls = if anonymous {
+        r#"<form method="post" action="/login">
+  <input name="username" placeholder="username" required>
+  <input name="email" type="email" placeholder="email (optional)">
+  <button type="submit">Log in</button>
+</form>"#
+    } else {
+        r#"<form method="post" action="/logout">
+  <button type="submit">Log out</button>
+</form>"#
+    };
+    // Escape user-controlled values before putting them in HTML to prevent XSS.
     let user = html_escape::encode_text(&user);
     let page = Html(format!(
         r#"<h1>Burrito app</h1>
 <p>{status}: <strong>{user}</strong></p>
-<form method="post" action="/login">
-  <input name="user_id" placeholder="user id" required>
-  <input name="email" placeholder="email (optional)">
-  <button type="submit">Log in</button>
-</form>
+{auth_controls}
 <hr>
 <form method="post" action="/burrito"><button>Consider a burrito</button></form>
 <p><a href="/dashboard">Dashboard (feature flag)</a> &middot;
@@ -358,38 +409,99 @@ async fn home(jar: CookieJar) -> impl IntoResponse {
 
 #[derive(Deserialize)]
 struct LoginForm {
-    user_id: String,
+    username: Option<String>,
     email: Option<String>,
+    user_id: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// User identification
-// ---------------------------------------------------------------------------
-// The server SDK "identifies" a user by attaching person properties to a
-// capture. `$set` writes person properties; the distinct id (2nd arg to
-// `Event::new`) is the stable user id shared with the frontend.
+// The server SDK identifies a user by attaching person properties via `$set`
+// on a capture. The distinct id is a stable UUID and never raw PII.
 async fn login(
-    State(client): State<AppState>,
+    State(state): State<AppState>,
     jar: CookieJar,
     Form(form): Form<LoginForm>,
-) -> impl IntoResponse {
-    let email = form.email.unwrap_or_default();
+) -> Response {
+    let email = form
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let username = form
+        .username
+        .as_deref()
+        .or(form.user_id.as_deref())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
 
-    let mut event = Event::new("user_logged_in", &form.user_id);
-    let _ = event.insert_prop("$set", serde_json::json!({ "email": email }));
-    let _ = event.insert_prop("login_method", "email");
-    client.capture(event); // fire-and-forget
+    let account_key = email.as_deref().or(username.as_deref());
 
-    // Persist the distinct id for later requests.
-    let jar = jar.add(Cookie::new("user_id", form.user_id));
+    // Require a non-empty login identifier and never fall back to a shared placeholder id,
+    // otherwise blank submissions merge unrelated visitors into one PostHog person profile.
+    let Some(account_key) = account_key else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "A username or email is required to log in.",
+        )
+            .into_response();
+    };
+
+    let normalized = account_key.to_lowercase();
+    let distinct_id = {
+        let mut users = state.users.lock().unwrap_or_else(|e| e.into_inner());
+        users
+            .entry(normalized)
+            .or_insert_with(|| Uuid::new_v4().to_string())
+            .clone()
+    };
+
+    if let Some(client) = &state.posthog {
+        let login_method = if email.is_some() { "email" } else { "username" };
+        let mut person_props = serde_json::Map::new();
+        if let Some(email_val) = &email {
+            person_props.insert(
+                "email".to_string(),
+                serde_json::Value::String(email_val.clone()),
+            );
+        }
+        if let Some(username_val) = &username {
+            person_props.insert(
+                "username".to_string(),
+                serde_json::Value::String(username_val.clone()),
+            );
+        }
+
+        let mut event = Event::new("user_logged_in", &distinct_id);
+        let _ = event.insert_prop("$set", serde_json::Value::Object(person_props));
+        let _ = event.insert_prop("login_method", login_method);
+        client.capture(event);
+    }
+
+    // Persist the stable UUID for later requests.
+    let jar = jar.add(Cookie::new("user_id", distinct_id));
+    (jar, Redirect::to("/")).into_response()
+}
+
+async fn logout(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+    // Only capture user_logged_out when a signed-in user session cookie is present.
+    if let Some(user_id) = jar
+        .get("user_id")
+        .map(|c| c.value().trim().to_string())
+        .filter(|v| !v.is_empty())
+    {
+        if let Some(client) = &state.posthog {
+            let event = Event::new("user_logged_out", &user_id);
+            client.capture(event);
+        }
+    }
+
+    let jar = jar.remove(Cookie::from("user_id"));
     (jar, Redirect::to("/"))
 }
 
-// ---------------------------------------------------------------------------
-// Event tracking
-// ---------------------------------------------------------------------------
 async fn consider_burrito(
-    State(client): State<AppState>,
+    State(state): State<AppState>,
     jar: CookieJar,
 ) -> impl IntoResponse {
     let (jar, user, anonymous) = visitor(jar);
@@ -400,10 +512,12 @@ async fn consider_burrito(
         .unwrap_or(0)
         + 1;
 
-    let mut event = Event::new("burrito_considered", &user);
-    let _ = event.insert_prop("total_considerations", count);
-    mark_anonymous(&mut event, anonymous);
-    client.capture(event);
+    if let Some(client) = &state.posthog {
+        let mut event = Event::new("burrito_considered", &user);
+        let _ = event.insert_prop("total_considerations", count);
+        mark_anonymous(&mut event, anonymous);
+        client.capture(event);
+    }
 
     let jar = jar.add(Cookie::new("burrito_count", count.to_string()));
     (
@@ -415,24 +529,25 @@ async fn consider_burrito(
     )
 }
 
-// ---------------------------------------------------------------------------
-// Feature flags
-// ---------------------------------------------------------------------------
 // Evaluate flags once with `evaluate_flags(...)`, then read individual flags
 // off the returned snapshot. Avoid deprecated per-flag helpers.
-async fn dashboard(State(client): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+async fn dashboard(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
     let (jar, user, _) = visitor(jar);
 
-    let show_new_feature = match client
-        .evaluate_flags(user.clone(), EvaluateFlagsOptions::default())
-        .await
-    {
-        Ok(flags) => flags.is_enabled("new-dashboard-feature"),
-        Err(e) => {
-            // Never break the page if flag evaluation fails — fall back to off.
-            tracing::warn!("evaluate_flags failed: {e}");
-            false
+    let show_new_feature = if let Some(client) = &state.posthog {
+        match client
+            .evaluate_flags(user.clone(), EvaluateFlagsOptions::default())
+            .await
+        {
+            Ok(flags) => flags.is_enabled("new-dashboard-feature"),
+            Err(e) => {
+                // Never break the page if flag evaluation fails, so fall back to false.
+                tracing::warn!("evaluate_flags failed: {e}");
+                false
+            }
         }
+    } else {
+        false
     };
 
     let body = if show_new_feature {
@@ -440,7 +555,6 @@ async fn dashboard(State(client): State<AppState>, jar: CookieJar) -> impl IntoR
     } else {
         "<p>The new dashboard feature is disabled.</p>"
     };
-    // Escape the distinct id before rendering it (the raw value went to the SDK above).
     let user = html_escape::encode_text(&user);
     let page = Html(format!(
         "<h1>Dashboard</h1><p>User: {user}</p>{body}<p><a href=\"/\">Back</a></p>"
@@ -448,12 +562,8 @@ async fn dashboard(State(client): State<AppState>, jar: CookieJar) -> impl IntoR
     (jar, page)
 }
 
-// ---------------------------------------------------------------------------
-// Error tracking
-// ---------------------------------------------------------------------------
-// The Rust SDK CAN capture exceptions. Trigger a failure, then report it with
-// `capture_exception_with`, attaching the distinct id and a bit of context.
-async fn profile(State(client): State<AppState>, jar: CookieJar) -> impl IntoResponse {
+// Report failures with `capture_exception_with`, attaching the distinct id and non-PII context.
+async fn profile(State(state): State<AppState>, jar: CookieJar) -> impl IntoResponse {
     let (jar, user, anonymous) = visitor(jar);
 
     let message = match risky_operation() {
@@ -461,28 +571,29 @@ async fn profile(State(client): State<AppState>, jar: CookieJar) -> impl IntoRes
         Err(err) => {
             tracing::warn!("profile risky_operation failed: {err}");
 
-            // `property` returns a Result (serialization can fail); keep the
-            // context if it serializes, otherwise send the exception without it.
-            let mut options = match CaptureExceptionOptions::new()
-                .distinct_id(user.clone())
-                .property("source", "profile_view")
-            {
-                Ok(o) => o,
-                Err(_) => CaptureExceptionOptions::new().distinct_id(user.clone()),
-            };
-            if anonymous {
-                if let Ok(o) = options.clone().property("$process_person_profile", false) {
-                    options = o;
+            if let Some(client) = &state.posthog {
+                // `property` returns a Result, so keep the context if it serializes
+                // and otherwise send the exception with the distinct id alone.
+                let mut options = match CaptureExceptionOptions::new()
+                    .distinct_id(user.clone())
+                    .property("source", "profile_view")
+                {
+                    Ok(o) => o,
+                    Err(_) => CaptureExceptionOptions::new().distinct_id(user.clone()),
+                };
+                if anonymous {
+                    if let Ok(o) = options.clone().property("$process_person_profile", false) {
+                        options = o;
+                    }
                 }
-            }
-            if let Err(e) = client.capture_exception_with(&err, options).await {
-                tracing::warn!("capture_exception failed: {e}");
+                if let Err(e) = client.capture_exception_with(&err, options).await {
+                    tracing::warn!("capture_exception failed: {e}");
+                }
             }
             err.to_string()
         }
     };
 
-    // Escape user-controlled values before rendering (the raw id went to the SDK above).
     let user = html_escape::encode_text(&user);
     let message = html_escape::encode_text(&message);
     let page = Html(format!(
@@ -494,7 +605,7 @@ async fn profile(State(client): State<AppState>, jar: CookieJar) -> impl IntoRes
 }
 
 /// Stand-in for real work that can fail. Returns a `std::error::Error`, which
-/// is exactly what `capture_exception_with` accepts.
+/// is what `capture_exception_with` accepts.
 fn risky_operation() -> Result<(), IoError> {
     Err(IoError::new(
         ErrorKind::Other,

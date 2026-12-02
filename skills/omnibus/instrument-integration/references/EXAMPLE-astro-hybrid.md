@@ -11,7 +11,7 @@ Path: example-apps/astro-hybrid
 
 This is an [Astro](https://astro.build/) hybrid rendering example demonstrating PostHog integration with both static and on-demand rendered pages.
 
-Hybrid mode allows you to have most pages prerendered (static) while opting specific pages into server-side rendering (SSR) when needed.
+Hybrid mode lets you prerender most pages as static HTML while opting specific pages into server-side rendering (SSR) when needed.
 
 It uses:
 
@@ -47,14 +47,14 @@ pnpm install
 
 ### 2. Configure environment variables
 
-Create a `.env` file in the project root:
+Copy `.env.example` to `.env` in the project root and set your project token:
 
 ```bash
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Get your PostHog project token from your project settings in PostHog. If the token is missing, the app still builds and runs: in development it logs a warning naming the variable and skips PostHog initialization.
+Get your PostHog project token from your project settings in PostHog. Leave `PUBLIC_POSTHOG_PROJECT_TOKEN` blank until you have a real token. When the token is unset, the app still builds and runs: in development it logs a message naming the variable and skips PostHog initialization.
 
 ### 3. Run the development server
 
@@ -102,7 +102,7 @@ import { defineConfig } from "astro/config";
 import node from "@astrojs/node";
 
 export default defineConfig({
-  // 'static' is the default - pages are prerendered unless they opt out
+  // 'static' is the default, pages are prerendered unless they opt out
   output: "static",
   adapter: node({ mode: "standalone" }),
 });
@@ -120,19 +120,34 @@ export const prerender = false;
 
 ### Server-side PostHog client (`src/lib/posthog-server.ts`)
 
-A singleton pattern ensures only one PostHog client is created:
+A singleton pattern ensures only one PostHog client is created, returning `null` when the token is unconfigured:
 
 ```typescript
 import { PostHog } from "posthog-node";
 
 let posthogClient: PostHog | null = null;
+let hasWarnedMissingToken = false;
 
-export function getPostHogServer(): PostHog {
+export function getPostHogServer(): PostHog | null {
+  const token = import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
+  if (!token) {
+    if (!import.meta.env.PROD && !hasWarnedMissingToken) {
+      hasWarnedMissingToken = true;
+      console.warn(
+        "PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured",
+      );
+    }
+    return null;
+  }
+
   if (!posthogClient) {
-    posthogClient = new PostHog(import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN, {
-      host: import.meta.env.PUBLIC_POSTHOG_HOST,
+    posthogClient = new PostHog(token, {
+      host: import.meta.env.PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
       flushAt: 1,
       flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true,
     });
   }
   return posthogClient;
@@ -146,17 +161,35 @@ import { getPostHogServer } from "../../../lib/posthog-server";
 
 export const POST: APIRoute = async ({ request }) => {
   const body = await request.json();
+  const trimmedUserId = typeof body.userId === "string" ? body.userId.trim() : "";
+  if (!trimmedUserId) {
+    return new Response(JSON.stringify({ error: "User id is required" }), { status: 400 });
+  }
+
+  const clientDistinctId = request.headers.get("X-PostHog-Distinct-Id");
   const sessionId = request.headers.get("X-PostHog-Session-Id");
 
   const posthog = getPostHogServer();
-  posthog.capture({
-    distinctId: body.username,
-    event: "burrito_considered",
-    properties: {
-      $session_id: sessionId || undefined,
-      source: "api",
-    },
-  });
+  if (posthog) {
+    posthog.withContext(
+      {
+        distinctId: clientDistinctId || undefined,
+        sessionId: sessionId || undefined,
+      },
+      () => {
+        posthog.capture({
+          distinctId: trimmedUserId,
+          event: "burrito_considered",
+          properties: {
+            $session_id: sessionId || undefined,
+            source: "api",
+          },
+        });
+      },
+    );
+
+    await posthog.flush().catch(() => {});
+  }
 
   return new Response(JSON.stringify({ success: true }));
 };
@@ -201,7 +234,7 @@ This example does not proxy requests: the Astro docs show no proxy pattern, so t
 ## .env.example
 
 ```example
-PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+PUBLIC_POSTHOG_PROJECT_TOKEN=
 PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -276,13 +309,15 @@ export default defineConfig({
 
   function handleLogout() {
     const currentUser = localStorage.getItem('currentUser');
+    // Only capture logout and reset PostHog when transitioning out of an authenticated session.
     if (currentUser) {
       window.posthog?.capture('user_logged_out');
+      localStorage.removeItem('currentUser');
+      localStorage.removeItem('currentUserId');
+      localStorage.removeItem('burritoConsiderations');
+      // Reset the PostHog instance to clear the user session
+      window.posthog?.reset();
     }
-    localStorage.removeItem('currentUser');
-    localStorage.removeItem('burritoConsiderations');
-    // IMPORTANT: Reset the PostHog instance to clear the user session
-    window.posthog?.reset();
     window.location.href = '/';
   }
 
@@ -364,7 +399,8 @@ export default defineConfig({
   // POSTHOG_BROWSER_SNIPPET_START
   !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
   // POSTHOG_BROWSER_SNIPPET_END
-  if (apiKey) {
+  // Leave the client uninitialized when the token is missing instead of passing an empty or placeholder key.
+  if (apiKey && apiKey.trim()) {
     posthog.init(apiKey, {
       api_host: apiHost || 'https://us.i.posthog.com',
       defaults: '2026-08-30',
@@ -372,8 +408,14 @@ export default defineConfig({
       // to same-origin requests so server-side events join the same session.
       tracing_headers: [window.location.hostname]
     })
+    // Re-identify an existing authenticated session on page loads only when both stable user ID and username exist.
+    const currentUserId = localStorage.getItem('currentUserId')
+    const currentUser = localStorage.getItem('currentUser')
+    if (currentUserId && currentUser) {
+      posthog.identify(currentUserId, { username: currentUser })
+    }
   } else if (isDev) {
-    console.warn('PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog init.')
+    console.error('PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured')
   }
 </script>
 
@@ -458,6 +500,7 @@ export function login(username: string, password: string): boolean {
 
 export function logout(): void {
   localStorage.removeItem("currentUser");
+  localStorage.removeItem("currentUserId");
   localStorage.removeItem("burritoConsiderations");
 }
 
@@ -481,26 +524,33 @@ export function incrementBurritoConsiderations(): number {
 import { PostHog } from "posthog-node";
 
 let posthogClient: PostHog | null = null;
+let hasWarnedMissingToken = false;
 
 /**
  * Get the PostHog server-side client.
  * Uses a singleton pattern to avoid creating multiple clients.
  */
-export function getPostHogServer(): PostHog {
-  if (!posthogClient) {
-    const token = import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN;
-    if (!token && import.meta.env.DEV) {
+export function getPostHogServer(): PostHog | null {
+  // Leave the server client uninitialized when the token is unset rather than passing an empty fallback key or disabled flag.
+  const token = import.meta.env.PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
+  if (!token) {
+    if (!import.meta.env.PROD && !hasWarnedMissingToken) {
+      hasWarnedMissingToken = true;
       console.warn(
-        "PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Server-side PostHog capture is disabled.",
+        "PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once PUBLIC_POSTHOG_PROJECT_TOKEN is configured",
       );
     }
-    posthogClient = new PostHog(token || "", {
-      disabled: !token,
+    return null;
+  }
+
+  if (!posthogClient) {
+    posthogClient = new PostHog(token, {
       host: import.meta.env.PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
-      // Flush immediately for demo purposes
-      // In production, you might want to batch events
       flushAt: 1,
       flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true,
     });
   }
   return posthogClient;
@@ -512,7 +562,7 @@ export function getPostHogServer(): PostHog {
  */
 export async function shutdownPostHog(): Promise<void> {
   if (posthogClient) {
-    await posthogClient.shutdown();
+    await posthogClient.shutdown(3000);
     posthogClient = null;
   }
 }
@@ -530,64 +580,69 @@ import { getPostHogServer } from "../../../lib/posthog-server";
 export const prerender = false;
 
 // In-memory user store for demo purposes
-const users = new Map<string, { username: string; createdAt: string }>();
+const users = new Map<string, { id: string; username: string; createdAt: string }>();
 
 export const POST: APIRoute = async ({ request }) => {
   try {
     const body = await request.json();
     const { username, password } = body;
+    const trimmedUsername = typeof username === "string" ? username.trim() : "";
 
-    if (!username || !password) {
+    // Reject missing credentials early so login never creates or tracks a blank user identity.
+    if (!trimmedUsername || !password) {
       return new Response(
         JSON.stringify({ error: "Username and password are required" }),
         { status: 400, headers: { "Content-Type": "application/json" } },
       );
     }
 
-    // Check if this is a new user
-    const isNewUser = !users.has(username);
+    const isNewUser = !users.has(trimmedUsername);
 
     if (isNewUser) {
-      users.set(username, {
-        username,
+      users.set(trimmedUsername, {
+        id: crypto.randomUUID(),
+        username: trimmedUsername,
         createdAt: new Date().toISOString(),
       });
     }
 
-    // Get the PostHog server client
+    const user = users.get(trimmedUsername);
     const posthog = getPostHogServer();
 
-    // Get session ID from client if available (passed via header)
+    // Read PostHog tracing headers forwarded automatically from posthog-js.
+    const clientDistinctId = request.headers.get("X-PostHog-Distinct-Id");
     const sessionId = request.headers.get("X-PostHog-Session-Id");
 
-    // Capture server-side login event
-    posthog.capture({
-      distinctId: username,
-      event: "server_login",
-      properties: {
-        $session_id: sessionId || undefined,
-        isNewUser,
-        source: "api",
-        timestamp: new Date().toISOString(),
-      },
-    });
+    // Only capture when PostHog is configured and a stable user ID exists, never falling back to a placeholder ID.
+    if (posthog && user?.id) {
+      posthog.withContext(
+        {
+          distinctId: clientDistinctId || undefined,
+          sessionId: sessionId || undefined,
+        },
+        () => {
+          posthog.capture({
+            distinctId: user.id,
+            event: "server_login",
+            properties: {
+              $session_id: sessionId || undefined,
+              isNewUser,
+              source: "api",
+              timestamp: new Date().toISOString(),
+            },
+          });
+        },
+      );
 
-    // Also identify the user server-side
-    posthog.identify({
-      distinctId: username,
-      properties: {
-        username,
-        createdAt: isNewUser ? new Date().toISOString() : undefined,
-      },
-    });
-
-    // This endpoint is short-lived; flush so the enqueued events send before it returns
-    await posthog.flush();
+      // Flush queued events in this short-lived route handler and ignore delivery errors so login still succeeds.
+      await posthog.flush().catch(() => {});
+    }
 
     return new Response(
       JSON.stringify({
         success: true,
-        username,
+        userId: user?.id,
+        username: trimmedUsername,
         isNewUser,
       }),
       { status: 200, headers: { "Content-Type": "application/json" } },
@@ -616,35 +671,47 @@ export const prerender = false;
 export const POST: APIRoute = async ({ request }) => {
   try {
     const body = await request.json();
-    const { username, totalConsiderations } = body;
+    const { userId, totalConsiderations } = body;
+    const trimmedUserId = typeof userId === "string" ? userId.trim() : "";
 
-    if (!username) {
-      return new Response(JSON.stringify({ error: "Username is required" }), {
+    // Require an authenticated user ID instead of falling back to an anonymous or shared distinctId.
+    if (!trimmedUserId) {
+      return new Response(JSON.stringify({ error: "User id is required" }), {
         status: 400,
         headers: { "Content-Type": "application/json" },
       });
     }
 
-    // Get the PostHog server client
     const posthog = getPostHogServer();
 
-    // Get session ID from client if available (passed via header)
+    // Read PostHog tracing headers forwarded automatically from posthog-js.
+    const clientDistinctId = request.headers.get("X-PostHog-Distinct-Id");
     const sessionId = request.headers.get("X-PostHog-Session-Id");
 
-    // Capture server-side burrito consideration event
-    posthog.capture({
-      distinctId: username,
-      event: "burrito_considered",
-      properties: {
-        $session_id: sessionId || undefined,
-        total_considerations: totalConsiderations,
-        source: "api",
-        timestamp: new Date().toISOString(),
-      },
-    });
+    // Skip server capture when PostHog is unconfigured or user identity is absent.
+    if (posthog && trimmedUserId) {
+      posthog.withContext(
+        {
+          distinctId: clientDistinctId || undefined,
+          sessionId: sessionId || undefined,
+        },
+        () => {
+          posthog.capture({
+            distinctId: trimmedUserId,
+            event: "burrito_considered",
+            properties: {
+              $session_id: sessionId || undefined,
+              total_considerations: totalConsiderations,
+              source: "api",
+              timestamp: new Date().toISOString(),
+            },
+          });
+        },
+      );
 
-    // This endpoint is short-lived; flush so the enqueued event sends before it returns
-    await posthog.flush();
+      // Flush queued events in this short-lived route handler and ignore delivery errors so the response never stalls or fails.
+      await posthog.flush().catch(() => {});
+    }
 
     return new Response(
       JSON.stringify({
@@ -705,7 +772,8 @@ export const prerender = false;
 <script is:inline>
   function checkAuth() {
     const currentUser = localStorage.getItem('currentUser');
-    if (!currentUser) {
+    const currentUserId = localStorage.getItem('currentUserId');
+    if (!currentUser || !currentUserId) {
       window.location.href = '/';
       return false;
     }
@@ -718,8 +786,10 @@ export const prerender = false;
   }
 
   async function handleConsideration() {
+    // Skip tracking and server calls when authenticated user identity is missing instead of falling back.
     const currentUser = localStorage.getItem('currentUser');
-    if (!currentUser) return;
+    const currentUserId = localStorage.getItem('currentUserId');
+    if (!currentUser || !currentUserId) return;
 
     // Increment the count
     const currentCount = parseInt(localStorage.getItem('burritoConsiderations') || '0', 10);
@@ -739,10 +809,9 @@ export const prerender = false;
       successMessage.style.display = 'none';
     }, 2000);
 
-    // Client-side event tracking
+    // Client-side event tracking without PII such as username in event properties.
     window.posthog?.capture('burrito_considered', {
       total_considerations: newCount,
-      username: currentUser,
       source: 'client'
     });
 
@@ -755,7 +824,7 @@ export const prerender = false;
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          username: currentUser,
+          userId: currentUserId,
           totalConsiderations: newCount
         })
       });
@@ -853,10 +922,11 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
   async function handleLogin(event) {
     event.preventDefault();
 
-    const username = document.getElementById('username').value;
+    const username = document.getElementById('username').value.trim();
     const password = document.getElementById('password').value;
     const errorMessage = document.getElementById('error-message');
 
+    // Reject empty login inputs before calling the API, identify, or capture instead of using a fallback identity.
     if (!username || !password) {
       errorMessage.textContent = 'Please provide both username and password';
       errorMessage.style.display = 'block';
@@ -876,18 +946,19 @@ import PostHogLayout from '../layouts/PostHogLayout.astro';
 
       const data = await response.json();
 
-      if (!response.ok) {
+      if (!response.ok || !data.userId) {
         throw new Error(data.error || 'Login failed');
       }
 
       // Store in localStorage for client-side state
       localStorage.setItem('currentUser', username);
+      localStorage.setItem('currentUserId', data.userId);
       if (!localStorage.getItem('burritoConsiderations')) {
         localStorage.setItem('burritoConsiderations', '0');
       }
 
-      // Also identify on the client side (for session continuity)
-      window.posthog?.identify(username);
+      // Identify on the client with the stable user ID and keep username as a person property.
+      window.posthog?.identify(data.userId, { username });
       window.posthog?.capture('user_logged_in');
 
       // Clear form

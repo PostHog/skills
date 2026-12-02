@@ -10,6 +10,7 @@ description: >-
   reverse proxy elsewhere.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Set up a PostHog reverse proxy

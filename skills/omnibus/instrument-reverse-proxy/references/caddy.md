@@ -54,557 +54,537 @@ All three options accomplish the same goal of routing PostHog through your domai
 
 This setup proxies all PostHog requests through a dedicated subdomain.
 
-1.  1
+## Create a Caddyfile
 
-    ## Create a Caddyfile
+In your working directory, create a file named `Caddyfile`:
 
-    In your working directory, create a file named `Caddyfile`:
+### US
 
-    ### US
-
-    ```caddy
-    e.yourdomain.com {
-      handle /static/* {
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle /array/* {
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle {
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://us.i.posthog.com:443 {
-          header_up Host us.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
+```caddy
+e.yourdomain.com {
+  handle /static/* {
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
-
-    ### EU
-
-    ```caddy
-    e.yourdomain.com {
-      handle /static/* {
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle /array/* {
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle {
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://eu.i.posthog.com:443 {
-          header_up Host eu.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
+  }
+  handle /array/* {
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
+  }
+  handle {
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://us.i.posthog.com:443 {
+      header_up Host us.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+}
+```
 
-    Replace `e.yourdomain.com` with your chosen subdomain.
+### EU
 
-    The `header_up Host` directive tells PostHog which domain the request is for. Without this, PostHog won't know how to route your request and you'll get 401 errors.
+```caddy
+e.yourdomain.com {
+  handle /static/* {
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+  handle /array/* {
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+  handle {
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://eu.i.posthog.com:443 {
+      header_up Host eu.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+}
+```
 
-    The `header_up -Cookie` directive removes the browser's cookies before the request goes to PostHog. PostHog does not need them.
+Replace `e.yourdomain.com` with your chosen subdomain.
 
-    The `@non_bearer` matcher and `request_header` directive forward the `Authorization` header only when its value starts with `Bearer phc_`, `Bearer phs_` or `Bearer phx_`, and remove any other value, such as session tokens your app adds to its own requests. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`. Keys created before these prefixes need their exact `Bearer <key>` value allowed too. The asset routes always remove the header with `header_up -Authorization`, because asset requests don't need it.
+The `header_up Host` directive tells PostHog which domain the request is for. Without this, PostHog won't know how to route your request and you'll get 401 errors.
 
-    The `header_down -Access-Control-Allow-Origin` directive removes CORS headers from PostHog's response. This prevents conflicts with your own CORS configuration.
+The `header_up -Cookie` directive removes the browser's cookies before the request goes to PostHog. PostHog does not need them.
 
-2.  2
+The `@non_bearer` matcher and `request_header` directive forward the `Authorization` header only when its value starts with `Bearer phc_`, `Bearer phs_` or `Bearer phx_`, and remove any other value, such as session tokens your app adds to its own requests. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`. Keys created before these prefixes need their exact `Bearer <key>` value allowed too. The asset routes always remove the header with `header_up -Authorization`, because asset requests don't need it.
 
-    ## Start Caddy
+The `header_down -Access-Control-Allow-Origin` directive removes CORS headers from PostHog's response. This prevents conflicts with your own CORS configuration.
 
-    Run this command from the same directory as your `Caddyfile`:
+## Start Caddy
 
-    ```bash
-    caddy start
-    ```
+Run this command from the same directory as your `Caddyfile`:
 
-    Caddy will automatically request a TLS certificate from [Let's Encrypt](https://letsencrypt.org) for your subdomain. The first start may take a minute while it provisions the certificate.
+```bash
+caddy start
+```
 
-    See [Caddy's quick start guide](https://caddyserver.com/docs/quick-starts/reverse-proxy) for more details.
+Caddy will automatically request a TLS certificate from [Let's Encrypt](https://letsencrypt.org) for your subdomain. The first start may take a minute while it provisions the certificate.
 
-3.  3
+See [Caddy's quick start guide](https://caddyserver.com/docs/quick-starts/reverse-proxy) for more details.
 
-    ## Update your PostHog SDK
+## Update your PostHog SDK
 
-    In your application code, update your PostHog initialization to use your tracking subdomain:
+In your application code, update your PostHog initialization to use your tracking subdomain:
 
-    ### US
+### US
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://e.yourdomain.com",
-      ui_host: "https://us.posthog.com",
-    });
-    ```
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://e.yourdomain.com",
+  ui_host: "https://us.posthog.com",
+});
+```
 
-    ### EU
+### EU
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://e.yourdomain.com",
-      ui_host: "https://eu.posthog.com",
-    });
-    ```
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://e.yourdomain.com",
+  ui_host: "https://eu.posthog.com",
+});
+```
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+Replace `e.yourdomain.com` with your actual subdomain.
 
-    The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
+The `ui_host` must point to PostHog's actual domain so features like the toolbar link correctly.
 
-4.  ## Verify your setup
+## Verify your setup
 
-    Checkpoint
+Checkpoint
 
-    Confirm events are flowing through your proxy:
+Confirm events are flowing through your proxy:
 
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Option 2: Subpath routing
 
 If you're running other services on the same domain or testing locally, you can proxy PostHog through a subpath like `/yourpath-proxy`.
 
-1.  1
+## Create a Caddyfile with subpath routing
 
-    ## Create a Caddyfile with subpath routing
+In your working directory, create a file named `Caddyfile`:
 
-    In your working directory, create a file named `Caddyfile`:
+### US
 
-    ### US
-
-    ```caddy
-    :2015 {
-      handle_path /yourpath-proxy/static* {
-        rewrite * /static/{path}
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      handle_path /yourpath-proxy/array* {
-        rewrite * /array/{path}
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      handle_path /yourpath-proxy* {
-        rewrite * {path}
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://us.i.posthog.com:443 {
-          header_up Host us.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      file_server browse
+```caddy
+:2015 {
+  handle_path /yourpath-proxy/static* {
+    rewrite * /static/{path}
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
+  }
 
-    ### EU
-
-    ```caddy
-    :2015 {
-      handle_path /yourpath-proxy/static* {
-        rewrite * /static/{path}
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      handle_path /yourpath-proxy/array* {
-        rewrite * /array/{path}
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      handle_path /yourpath-proxy* {
-        rewrite * {path}
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://eu.i.posthog.com:443 {
-          header_up Host eu.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-    
-      file_server browse
+  handle_path /yourpath-proxy/array* {
+    rewrite * /array/{path}
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
+  }
 
-    This configuration:
+  handle_path /yourpath-proxy* {
+    rewrite * {path}
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://us.i.posthog.com:443 {
+      header_up Host us.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
 
-    -   Listens on port 2015 for local testing (no TLS certificate needed)
-    -   Routes requests from `/yourpath-proxy` to PostHog
-    -   Uses `handle_path` to strip the `/yourpath-proxy` prefix before forwarding
-    -   Uses `rewrite` to reconstruct the correct path for PostHog
-    -   Serves local files from the same directory for testing
+  file_server browse
+}
+```
 
-    The `rewrite` directive is necessary because PostHog expects requests like `/static/array.js` and `/array/{token}/config.js`, not `/yourpath-proxy/static/array.js`. The `handle_path` directive strips the prefix, then `rewrite` reconstructs the path.
+### EU
 
-2.  2
+```caddy
+:2015 {
+  handle_path /yourpath-proxy/static* {
+    rewrite * /static/{path}
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
 
-    ## Create a test HTML file
+  handle_path /yourpath-proxy/array* {
+    rewrite * /array/{path}
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
 
-    Optional
+  handle_path /yourpath-proxy* {
+    rewrite * {path}
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://eu.i.posthog.com:443 {
+      header_up Host eu.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
 
-    If you want to test your proxy locally, create a file named `home.html` in the same directory:
+  file_server browse
+}
+```
 
-    ```html
-    <!DOCTYPE html>
-    <html>
-      <head>
-        <title>Test PostHog Proxy</title>
-      </head>
-      <body>
-        <h1>Test home page</h1>
-    
-        <script>
-          !(function (t, e) {
-            var o, n, p, r;
-            e.__SV ||
-              ((window.posthog = e),
-              (e._i = []),
-              (e.init = function (i, s, a) {
-                function g(t, e) {
-                  var o = e.split(".");
-                  (2 == o.length && ((t = t[o[0]]), (e = o[1])),
-                    (t[e] = function () {
-                      t.push([e].concat(Array.prototype.slice.call(arguments, 0)));
-                    }));
-                }
-                (((p = t.createElement("script")).type = "text/javascript"),
-                  (p.crossOrigin = "anonymous"),
-                  (p.async = !0),
-                  (p.src = s.api_host + "/static/array.js"),
-                  (r = t.getElementsByTagName("script")[0]).parentNode.insertBefore(p, r));
-                var u = e;
-                for (
-                  void 0 !== a ? (u = e[a] = []) : (a = "posthog"),
-                    u.people = u.people || [],
-                    Object.defineProperty(u, "toString", {
-                      configurable: !0,
-                      enumerable: !0,
-                      writable: !0,
-                      value: function (t) {
-                        var e = "posthog";
-                        return ("posthog" !== a && (e += "." + a), t || (e += " (stub)"), e);
-                      },
-                    }),
-                    Object.defineProperty(u.people, "toString", {
-                      configurable: !0,
-                      enumerable: !0,
-                      writable: !0,
-                      value: function () {
-                        return u.toString(1) + ".people (stub)";
-                      },
-                    }),
-                    o =
-                      "capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagResult reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(
-                        " ",
-                      ),
-                    n = 0;
-                  n < o.length;
-                  n++
-                )
-                  g(u, o[n]);
-                e._i.push([i, s, a]);
-              }),
-              (e.__SV = 1));
-          })(document, window.posthog || []);
-    
-          posthog.init("<ph_project_token>", {
-            api_host: "http://localhost:2015/yourpath-proxy",
-            ui_host: "https://us.posthog.com", // US, or https://eu.posthog.com for EU
-          });
-        </script>
-      </body>
-    </html>
-    ```
+This configuration:
 
-    This file includes the PostHog snippet configured to use your local proxy. You'll use it to verify the proxy works before deploying to production.
+-   Listens on port 2015 for local testing (no TLS certificate needed)
+-   Routes requests from `/yourpath-proxy` to PostHog
+-   Uses `handle_path` to strip the `/yourpath-proxy` prefix before forwarding
+-   Uses `rewrite` to reconstruct the correct path for PostHog
+-   Serves local files from the same directory for testing
 
-3.  3
+The `rewrite` directive is necessary because PostHog expects requests like `/static/array.js` and `/array/{token}/config.js`, not `/yourpath-proxy/static/array.js`. The `handle_path` directive strips the prefix, then `rewrite` reconstructs the path.
 
-    ## Start Caddy and test locally
+## Create a test HTML file
 
-    Start Caddy from your working directory:
+Optional
 
-    ```bash
-    caddy start
-    ```
+If you want to test your proxy locally, create a file named `home.html` in the same directory:
 
-    Open `http://localhost:2015/home.html` in your browser. Check the **Network** tab to verify requests go to `localhost:2015/yourpath-proxy`. You should see `200 OK` responses.
+```html
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Test PostHog Proxy</title>
+  </head>
+  <body>
+    <h1>Test home page</h1>
 
-4.  4
+    <script>
+      !(function (t, e) {
+        var o, n, p, r;
+        e.__SV ||
+          ((window.posthog = e),
+          (e._i = []),
+          (e.init = function (i, s, a) {
+            function g(t, e) {
+              var o = e.split(".");
+              (2 == o.length && ((t = t[o[0]]), (e = o[1])),
+                (t[e] = function () {
+                  t.push([e].concat(Array.prototype.slice.call(arguments, 0)));
+                }));
+            }
+            (((p = t.createElement("script")).type = "text/javascript"),
+              (p.crossOrigin = "anonymous"),
+              (p.async = !0),
+              (p.src = s.api_host + "/static/array.js"),
+              (r = t.getElementsByTagName("script")[0]).parentNode.insertBefore(p, r));
+            var u = e;
+            for (
+              void 0 !== a ? (u = e[a] = []) : (a = "posthog"),
+                u.people = u.people || [],
+                Object.defineProperty(u, "toString", {
+                  configurable: !0,
+                  enumerable: !0,
+                  writable: !0,
+                  value: function (t) {
+                    var e = "posthog";
+                    return ("posthog" !== a && (e += "." + a), t || (e += " (stub)"), e);
+                  },
+                }),
+                Object.defineProperty(u.people, "toString", {
+                  configurable: !0,
+                  enumerable: !0,
+                  writable: !0,
+                  value: function () {
+                    return u.toString(1) + ".people (stub)";
+                  },
+                }),
+                o =
+                  "capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagResult reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(
+                    " ",
+                  ),
+                n = 0;
+              n < o.length;
+              n++
+            )
+              g(u, o[n]);
+            e._i.push([i, s, a]);
+          }),
+          (e.__SV = 1));
+      })(document, window.posthog || []);
 
-    ## Update your PostHog SDK
+      posthog.init("<ph_project_token>", {
+        api_host: "http://localhost:2015/yourpath-proxy",
+        ui_host: "https://us.posthog.com", // US, or https://eu.posthog.com for EU
+      });
+    </script>
+  </body>
+</html>
+```
 
-    For production deployment, update your application code to use your proxy path:
+This file includes the PostHog snippet configured to use your local proxy. You'll use it to verify the proxy works before deploying to production.
 
-    ### US
+## Start Caddy and test locally
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://yourdomain.com/yourpath-proxy",
-      ui_host: "https://us.posthog.com",
-    });
-    ```
+Start Caddy from your working directory:
 
-    ### EU
+```bash
+caddy start
+```
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://yourdomain.com/yourpath-proxy",
-      ui_host: "https://eu.posthog.com",
-    });
-    ```
+Open `http://localhost:2015/home.html` in your browser. Check the **Network** tab to verify requests go to `localhost:2015/yourpath-proxy`. You should see `200 OK` responses.
 
-    Replace `yourdomain.com` with your actual domain and adjust the Caddyfile to listen on ports 80/443 instead of 2015.
+## Update your PostHog SDK
 
-5.  ## Verify your setup
+For production deployment, update your application code to use your proxy path:
 
-    Checkpoint
+### US
 
-    Confirm events are flowing through your proxy:
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://yourdomain.com/yourpath-proxy",
+  ui_host: "https://us.posthog.com",
+});
+```
 
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your domain with `/yourpath-proxy` path
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+### EU
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://yourdomain.com/yourpath-proxy",
+  ui_host: "https://eu.posthog.com",
+});
+```
+
+Replace `yourdomain.com` with your actual domain and adjust the Caddyfile to listen on ports 80/443 instead of 2015.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your domain with `/yourpath-proxy` path
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Option 3: Docker deployment
 
 If you prefer containerized deployments, you can run Caddy in Docker with the same configuration as option 1.
 
-1.  1
+## Create your Caddyfile
 
-    ## Create your Caddyfile
+On your server, create a file named `Caddyfile` in a directory like `/etc/caddy`:
 
-    On your server, create a file named `Caddyfile` in a directory like `/etc/caddy`:
+### US
 
-    ### US
+```caddy
+e.yourdomain.com {
+  header {
+    Access-Control-Allow-Origin https://yourdomain.com
+  }
 
-    ```caddy
-    e.yourdomain.com {
-      header {
-        Access-Control-Allow-Origin https://yourdomain.com
-      }
-    
-      handle /static/* {
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle /array/* {
-        reverse_proxy https://us-assets.i.posthog.com:443 {
-          header_up Host us-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle {
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://us.i.posthog.com:443 {
-          header_up Host us.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
+  handle /static/* {
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
-
-    ### EU
-
-    ```caddy
-    e.yourdomain.com {
-      header {
-        Access-Control-Allow-Origin https://yourdomain.com
-      }
-    
-      handle /static/* {
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle /array/* {
-        reverse_proxy https://eu-assets.i.posthog.com:443 {
-          header_up Host eu-assets.i.posthog.com
-          header_up -Cookie
-          header_up -Authorization
-          header_down -Access-Control-Allow-Origin
-        }
-      }
-      handle {
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        @non_bearer {
-            not header Authorization "Bearer phc_*"
-            not header Authorization "Bearer phs_*"
-            not header Authorization "Bearer phx_*"
-        }
-        request_header @non_bearer -Authorization
-        reverse_proxy https://eu.i.posthog.com:443 {
-          header_up Host eu.i.posthog.com
-          header_up -Cookie
-          header_down -Access-Control-Allow-Origin
-        }
-      }
+  }
+  handle /array/* {
+    reverse_proxy https://us-assets.i.posthog.com:443 {
+      header_up Host us-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
     }
-    ```
+  }
+  handle {
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://us.i.posthog.com:443 {
+      header_up Host us.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+}
+```
 
-    Replace `e.yourdomain.com` with your subdomain and `yourdomain.com` with your application domain.
+### EU
 
-    The `Access-Control-Allow-Origin` header allows your application domain to make requests to the proxy. Adjust this if you need to allow requests from multiple domains or `localhost` for testing.
+```caddy
+e.yourdomain.com {
+  header {
+    Access-Control-Allow-Origin https://yourdomain.com
+  }
 
-2.  2
+  handle /static/* {
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+  handle /array/* {
+    reverse_proxy https://eu-assets.i.posthog.com:443 {
+      header_up Host eu-assets.i.posthog.com
+      header_up -Cookie
+      header_up -Authorization
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+  handle {
+    # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    @non_bearer {
+        not header Authorization "Bearer phc_*"
+        not header Authorization "Bearer phs_*"
+        not header Authorization "Bearer phx_*"
+    }
+    request_header @non_bearer -Authorization
+    reverse_proxy https://eu.i.posthog.com:443 {
+      header_up Host eu.i.posthog.com
+      header_up -Cookie
+      header_down -Access-Control-Allow-Origin
+    }
+  }
+}
+```
 
-    ## Start the Caddy container
+Replace `e.yourdomain.com` with your subdomain and `yourdomain.com` with your application domain.
 
-    Run this command to start Caddy with Docker:
+The `Access-Control-Allow-Origin` header allows your application domain to make requests to the proxy. Adjust this if you need to allow requests from multiple domains or `localhost` for testing.
 
-    ```bash
-    docker run -p 80:80 -p 443:443 \
-      -v $PWD/Caddyfile:/etc/caddy/Caddyfile \
-      -v caddy_data:/data \
-      caddy
-    ```
+## Start the Caddy container
 
-    This command:
+Run this command to start Caddy with Docker:
 
-    -   Mounts your Caddyfile into the container
-    -   Persists Caddy's data (including TLS certificates) in a Docker volume named `caddy_data`
+```bash
+docker run -p 80:80 -p 443:443 \
+  -v $PWD/Caddyfile:/etc/caddy/Caddyfile \
+  -v caddy_data:/data \
+  caddy
+```
 
-    The volume persistence is critical. Without it, Caddy will request new certificates every time the container restarts, which can hit [Let's Encrypt's](https://letsencrypt.org) rate limits and cause your proxy to fail.
+This command:
 
-    See the [Caddy Docker documentation](https://hub.docker.com/_/caddy) for more details.
+-   Mounts your Caddyfile into the container
+-   Persists Caddy's data (including TLS certificates) in a Docker volume named `caddy_data`
 
-3.  3
+The volume persistence is critical. Without it, Caddy will request new certificates every time the container restarts, which can hit [Let's Encrypt's](https://letsencrypt.org) rate limits and cause your proxy to fail.
 
-    ## Update your PostHog SDK
+See the [Caddy Docker documentation](https://hub.docker.com/_/caddy) for more details.
 
-    In your application code, update your PostHog initialization to use your tracking subdomain:
+## Update your PostHog SDK
 
-    ### US
+In your application code, update your PostHog initialization to use your tracking subdomain:
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://e.yourdomain.com",
-      ui_host: "https://us.posthog.com",
-    });
-    ```
+### US
 
-    ### EU
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://e.yourdomain.com",
+  ui_host: "https://us.posthog.com",
+});
+```
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://e.yourdomain.com",
-      ui_host: "https://eu.posthog.com",
-    });
-    ```
+### EU
 
-    Replace `e.yourdomain.com` with your actual subdomain.
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://e.yourdomain.com",
+  ui_host: "https://eu.posthog.com",
+});
+```
 
-4.  ## Verify your setup
+Replace `e.yourdomain.com` with your actual subdomain.
 
-    Checkpoint
+## Verify your setup
 
-    Confirm events are flowing through your proxy:
+Checkpoint
 
-    1.  Open your browser's developer tools and go to the Network tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+Confirm events are flowing through your proxy:
 
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+1.  Open your browser's developer tools and go to the Network tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your subdomain (e.g., `e.yourdomain.com`)
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

@@ -7,6 +7,7 @@ description: >-
   not yet installed.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog AI Observability

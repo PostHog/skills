@@ -14,11 +14,11 @@ This is a [Go](https://go.dev) example demonstrating PostHog integration with pr
 ## Features
 
 - **Product analytics**: Track user events and behaviors
-- **User identification**: Associate events with a user via person properties (`$set`); signed-out visitors get a random id and anonymous events
+- **User identification**: Associate events with a stable UUID via person properties (`$set`), while signed-out visitors get a random cookie UUID and personless events
 - **Feature flags**: Control feature rollouts with PostHog feature flags
 - **Error tracking**: Report exceptions to PostHog error tracking
 - **Server-side tracking**: All tracking happens server-side with the `posthog-go` SDK
-- **Single client per process**: One PostHog client for the whole app, flushed on shutdown
+- **Single client per process**: One PostHog client for the whole app when configured, flushed on shutdown
 
 ## Getting started
 
@@ -54,125 +54,134 @@ go/
 ├── go.mod            # Module definition and the posthog-go dependency
 ├── .env.example      # Environment variable template
 ├── .gitignore
-├── main.go           # Entry point: server wiring + graceful shutdown
-├── posthog.go        # The single PostHog client (config from env)
-└── handlers.go       # Routes: identify, events, flags, error tracking
+├── main.go           # Entry point: server wiring and graceful shutdown
+├── posthog.go        # Optional process-wide PostHog client from env
+└── handlers.go       # Routes: login, logout, events, flags, error tracking
 ```
 
 ## Key integration points
 
-### PostHog client (posthog.go)
+### PostHog client and configuration (posthog.go)
 
-Create **one client per process** with `posthog.NewWithConfig` and share it across every request. Never construct a new client per request — the SDK batches events on a background goroutine.
+Read `POSTHOG_PROJECT_TOKEN` and `POSTHOG_HOST` from the environment so secrets never live in source. When `POSTHOG_PROJECT_TOKEN` is missing or blank, log a warning outside production and return `nil, nil` instead of calling `posthog.NewWithConfig` with an empty token. When configured, create **one client per process** and share it across every request handler.
 
 ```go
+projectToken := strings.TrimSpace(os.Getenv("POSTHOG_PROJECT_TOKEN"))
+if projectToken == "" {
+    if os.Getenv("GO_ENV") != "production" && os.Getenv("APP_ENV") != "production" {
+        slog.Warn("POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured")
+    }
+    return nil, nil
+}
+
+host := strings.TrimSpace(os.Getenv("POSTHOG_HOST"))
+if host == "" {
+    host = "https://us.i.posthog.com"
+}
+
 client, err := posthog.NewWithConfig(projectToken, posthog.Config{
     Endpoint: host,
 })
 ```
 
-### Configuration from the environment (posthog.go)
-
-Read the token and host from the environment so secrets never live in source. A blank token logs a clear warning and the app keeps running.
-
-```go
-projectToken := os.Getenv("POSTHOG_PROJECT_TOKEN")
-
-host := os.Getenv("POSTHOG_HOST")
-if host == "" {
-    host = "https://us.i.posthog.com"
-}
-
-if projectToken == "" {
-    log.Println("WARNING: POSTHOG_PROJECT_TOKEN is not set. PostHog events will not be delivered.")
-}
-```
-
 ### User identification (handlers.go)
 
-The Go SDK identifies a user by capturing an event whose properties include `$set` (person properties). The `DistinctId` is the stable user id and must match the id your frontend `identify` call uses.
+Validate login input and return `400 Bad Request` when blank rather than falling back to a shared placeholder id. Map each login account to a stable UUID stored in memory, keep that UUID in the `user_id` cookie, and set person properties via `$set` on `user_logged_in` without putting PII in event properties.
 
 ```go
-client.Enqueue(posthog.Capture{
-    DistinctId: userId,
-    Event:      "user_logged_in",
-    Properties: posthog.NewProperties().
-        Set("login_method", "email").
-        Set("$set", map[string]any{"email": email}),
-})
+userID := a.userIDForAccount(accountKey)
+
+if a.posthog != nil {
+    _ = a.posthog.Enqueue(posthog.Capture{
+        DistinctId: userID,
+        Event:      "user_logged_in",
+        Properties: posthog.NewProperties().
+            Set("login_method", loginMethod).
+            Set("$set", personProps),
+    })
+}
 ```
 
 ### Signed-out visitors (handlers.go)
 
-The `visitor` helper returns the distinct id and whether the visitor is anonymous. Signed-in users (a `user_id` cookie) keep their stable user id. For everyone else it generates a random UUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and the `options` helper sets the `process_person_profile` option to `false` so PostHog does not create a person profile for them.
+The `visitor` helper returns the distinct id and whether the visitor is anonymous. Signed-in users (a `user_id` cookie) keep their stable UUID. For everyone else it generates a random UUID, stores it in an `anon_id` cookie so it is reused for the rest of the visit, and the `options` helper sets the `process_person_profile` option to `false` so PostHog does not create a person profile for them.
 
 ```go
 userId, anonymous := visitor(w, r)
 
-client.Enqueue(posthog.Capture{
-    DistinctId: userId,
-    Event:      "burrito_considered",
-    Options:    options(anonymous), // sets process_person_profile=false when anonymous
-})
+if a.posthog != nil {
+    _ = a.posthog.Enqueue(posthog.Capture{
+        DistinctId: userId,
+        Event:      "burrito_considered",
+        Options:    options(anonymous),
+    })
+}
 ```
 
 Feature flags use the same visitor id, so flag evaluation works for anonymous visitors too.
 
 ### Event tracking (handlers.go)
 
-Capture a business event with the visitor's distinct id and a couple of event properties.
+Capture a business event with the visitor's distinct id, non-PII event properties via `posthog.NewProperties()`, and `options(anonymous)`.
 
 ```go
-client.Enqueue(posthog.Capture{
-    DistinctId: userId,
-    Event:      "burrito_considered",
-    Properties: properties(anonymous).
-        Set("total_considerations", count),
-})
+if a.posthog != nil {
+    _ = a.posthog.Enqueue(posthog.Capture{
+        DistinctId: userId,
+        Event:      "burrito_considered",
+        Properties: posthog.NewProperties().
+            Set("total_considerations", count),
+        Options: options(anonymous),
+    })
+}
 ```
 
 ### Feature flags (handlers.go)
 
-Evaluate flags once per request with `EvaluateFlags`, then read individual flags off the returned snapshot with `IsEnabled`. This is the current API — avoid the deprecated per-flag helpers.
+Evaluate flags once per request with `EvaluateFlags`, then read individual flags off the returned snapshot with `IsEnabled`. This is the current API, so avoid the deprecated per-flag helpers.
 
 ```go
-flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{
-    DistinctId: userId,
-    FlagKeys:   []string{"new-dashboard-feature"},
-})
-if err == nil {
-    showNewFeature := flags.IsEnabled("new-dashboard-feature")
-    // ... branch on showNewFeature
+if a.posthog != nil {
+    flags, err := a.posthog.EvaluateFlags(posthog.EvaluateFlagsPayload{
+        DistinctId: userId,
+        FlagKeys:   []string{"new-dashboard-feature"},
+    })
+    if err == nil {
+        showNewFeature = flags.IsEnabled("new-dashboard-feature")
+    }
 }
 ```
 
 ### Error tracking (handlers.go)
 
-Report an exception with `posthog.NewDefaultException` (timestamp, distinct id, exception type, message) and enqueue it like any other event.
+Report an exception with `posthog.NewDefaultException` (timestamp, distinct id, exception type, message) and enqueue it when the PostHog client is configured.
 
 ```go
-if err := riskyOperation(); err != nil {
+if err := riskyOperation(); err != nil && a.posthog != nil {
     exception := posthog.NewDefaultException(
         time.Now(),
         userId,
         "ProfileDataError",
         err.Error(),
     )
-    client.Enqueue(exception)
+    exception.Options = options(anonymous)
+    _ = a.posthog.Enqueue(exception)
 }
 ```
 
 ### Flush and shutdown (main.go)
 
-Call `client.Close()` on shutdown so the background batch of queued events is flushed before the process exits. Here it is wired to `SIGINT`/`SIGTERM`.
+Call `client.Close()` on shutdown when `client != nil` so the background batch of queued events is flushed before the process exits. Here it is wired to `SIGINT` and `SIGTERM`.
 
 ```go
 stop := make(chan os.Signal, 1)
 signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 <-stop
 
-if err := client.Close(); err != nil {
-    log.Printf("error closing PostHog client: %v", err)
+if client != nil {
+    if err := client.Close(); err != nil {
+        log.Printf("error closing PostHog client: %v", err)
+    }
 }
 ```
 
@@ -268,34 +277,62 @@ import (
 	"html"
 	"log"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/posthog/posthog-go/v2"
 )
 
-// app holds the shared dependencies for every request handler. The single
+// app holds the shared dependencies for every request handler. The optional
 // PostHog client lives here and is reused across all requests.
 type app struct {
 	posthog posthog.Client
+	mu      sync.RWMutex
+	users   map[string]string
+}
+
+func (a *app) userIDForAccount(accountKey string) string {
+	normalized := strings.ToLower(strings.TrimSpace(accountKey))
+	a.mu.RLock()
+	if a.users != nil {
+		if existing, ok := a.users[normalized]; ok {
+			a.mu.RUnlock()
+			return existing
+		}
+	}
+	a.mu.RUnlock()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.users == nil {
+		a.users = make(map[string]string)
+	}
+	if existing, ok := a.users[normalized]; ok {
+		return existing
+	}
+	id := uuid.NewString()
+	a.users[normalized] = id
+	return id
 }
 
 // visitor returns the distinct id for the current request and whether the
 // visitor is anonymous.
 //
-// Signed-in users have a "user_id" cookie; that stable id is the join key for
-// all analytics and MUST match the id your frontend `posthog.identify(...)`
+// Signed-in users have a "user_id" cookie, and that stable UUID is the join key
+// for all analytics and must match the id your frontend posthog.identify(...)
 // call uses so server- and client-side events land on the same person.
 //
 // Signed-out visitors get a random UUID stored in a cookie so it is reused for
-// the rest of the visit. Never share one fixed id across visitors: they would
-// all collapse into a single person.
+// the rest of the visit. Never share one fixed id across visitors because they
+// would all collapse into a single person.
 func visitor(w http.ResponseWriter, r *http.Request) (id string, anonymous bool) {
-	if c, err := r.Cookie("user_id"); err == nil && c.Value != "" {
-		return c.Value, false
+	if c, err := r.Cookie("user_id"); err == nil && strings.TrimSpace(c.Value) != "" {
+		return strings.TrimSpace(c.Value), false
 	}
-	if c, err := r.Cookie("anon_id"); err == nil && c.Value != "" {
-		return c.Value, true
+	if c, err := r.Cookie("anon_id"); err == nil && strings.TrimSpace(c.Value) != "" {
+		return strings.TrimSpace(c.Value), true
 	}
 	id = uuid.NewString()
 	http.SetCookie(w, &http.Cookie{
@@ -316,7 +353,7 @@ func options(anonymous bool) posthog.Options {
 	return opts
 }
 
-// home renders the login form (or a short greeting once logged in).
+// home renders the login form or a logout button once logged in.
 func (a *app) home(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -324,63 +361,114 @@ func (a *app) home(w http.ResponseWriter, r *http.Request) {
 	}
 	id, anonymous := visitor(w, r)
 	status := "Signed in as"
+	authControls := `<form method="POST" action="/logout"><button type="submit">Log out</button></form>`
 	if anonymous {
 		status = "Not signed in, anonymous visitor"
+		authControls = `
+		<form method="POST" action="/login">
+			<label>Email <input name="email" type="email" required placeholder="fan@example.com"></label>
+			<button type="submit">Log in</button>
+		</form>`
 	}
 	page(w, "Burrito app", fmt.Sprintf(`
 		<p>%s: <strong>%s</strong></p>
-		<form method="POST" action="/login">
-			<label>User id <input name="user_id" value="burrito-fan-42"></label>
-			<label>Email <input name="email" value="fan@example.com"></label>
-			<button type="submit">Log in</button>
-		</form>
+		%s
 		<ul>
 			<li><a href="/burrito">Consider a burrito</a> (event tracking)</li>
 			<li><a href="/dashboard">Dashboard</a> (feature flag)</li>
 			<li><a href="/profile">Profile</a> (error tracking)</li>
-		</ul>`, status, html.EscapeString(id)))
+		</ul>`, status, html.EscapeString(id), authControls))
 }
 
 // login demonstrates user identification.
 //
 // The Go SDK identifies a user by capturing an event with person properties set
-// via the "$set" property. The DistinctId is the stable user id and must match
-// the id used by your frontend identify() call.
+// via the "$set" property. The DistinctId is a stable UUID and never raw PII.
 func (a *app) login(w http.ResponseWriter, r *http.Request) {
-	userId := r.FormValue("user_id")
-	if userId == "" {
-		userId = "burrito-fan-42"
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
 	}
-	email := r.FormValue("email")
 
-	// Persist the id in a simple cookie so later requests are attributed.
-	// HttpOnly keeps it away from client-side JS; Secure sends it over HTTPS
-	// only; SameSite guards against CSRF.
+	email := strings.TrimSpace(r.FormValue("email"))
+	username := strings.TrimSpace(r.FormValue("username"))
+	accountKey := email
+	if accountKey == "" {
+		accountKey = username
+	}
+
+	// Require a non-empty login identifier and never fall back to a shared hardcoded distinctId,
+	// otherwise blank logins merge unrelated visitors into one PostHog person profile.
+	if accountKey == "" {
+		http.Error(w, "email or username is required", http.StatusBadRequest)
+		return
+	}
+
+	userID := a.userIDForAccount(accountKey)
+
+	// Persist the UUID in an HttpOnly cookie so later requests are attributed to the same user.
 	http.SetCookie(w, &http.Cookie{
-		Name: "user_id", Value: userId, Path: "/",
+		Name: "user_id", Value: userID, Path: "/",
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 
-	a.posthog.Enqueue(posthog.Capture{
-		DistinctId: userId,
-		Event:      "user_logged_in",
-		Properties: posthog.NewProperties().
-			Set("login_method", "email").
-			// "$set" attaches person properties to this distinct id — the
-			// server-side equivalent of identify().
-			Set("$set", map[string]any{"email": email}),
-	})
+	if a.posthog != nil {
+		loginMethod := "email"
+		if email == "" {
+			loginMethod = "username"
+		}
+		personProps := map[string]any{}
+		if email != "" {
+			personProps["email"] = email
+		}
+		if username != "" {
+			personProps["username"] = username
+		}
+
+		// "$set" attaches person properties to this distinct id, the server-side equivalent of identify().
+		if err := a.posthog.Enqueue(posthog.Capture{
+			DistinctId: userID,
+			Event:      "user_logged_in",
+			Properties: posthog.NewProperties().
+				Set("login_method", loginMethod).
+				Set("$set", personProps),
+		}); err != nil {
+			log.Printf("failed to enqueue login event: %v", err)
+		}
+	}
 
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
+func (a *app) logout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Only capture user_logged_out when an authenticated user session actually exists.
+	if c, err := r.Cookie("user_id"); err == nil && strings.TrimSpace(c.Value) != "" && a.posthog != nil {
+		if enqErr := a.posthog.Enqueue(posthog.Capture{
+			DistinctId: strings.TrimSpace(c.Value),
+			Event:      "user_logged_out",
+		}); enqErr != nil {
+			log.Printf("failed to enqueue logout event: %v", enqErr)
+		}
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name: "user_id", Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
+	})
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
 // burrito demonstrates event tracking: capture a business event with a stable
-// distinct id and a couple of event properties.
+// distinct id and non-PII event properties.
 func (a *app) burrito(w http.ResponseWriter, r *http.Request) {
 	userId, anonymous := visitor(w, r)
 
-	// Toy per-session counter kept in a cookie — just so the event has a
-	// changing property to show off.
+	// Per-session counter kept in a cookie so the event has a changing property.
 	count := 1
 	if c, err := r.Cookie("burrito_count"); err == nil {
 		fmt.Sscanf(c.Value, "%d", &count)
@@ -391,13 +479,17 @@ func (a *app) burrito(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
 	})
 
-	a.posthog.Enqueue(posthog.Capture{
-		DistinctId: userId,
-		Event:      "burrito_considered",
-		Properties: posthog.NewProperties().
-			Set("total_considerations", count),
-		Options: options(anonymous),
-	})
+	if a.posthog != nil {
+		if err := a.posthog.Enqueue(posthog.Capture{
+			DistinctId: userId,
+			Event:      "burrito_considered",
+			Properties: posthog.NewProperties().
+				Set("total_considerations", count),
+			Options: options(anonymous),
+		}); err != nil {
+			log.Printf("failed to enqueue burrito event: %v", err)
+		}
+	}
 
 	page(w, "Burrito considered", fmt.Sprintf(`
 		<p>You have considered a burrito <strong>%d</strong> time(s).</p>
@@ -408,27 +500,28 @@ func (a *app) burrito(w http.ResponseWriter, r *http.Request) {
 // dashboard demonstrates feature flag evaluation.
 //
 // Evaluate flags once per request with EvaluateFlags, then read individual flags
-// off the returned snapshot with IsEnabled. This is the current API — avoid the
-// deprecated per-flag IsFeatureEnabled/GetFeatureFlag helpers.
+// off the returned snapshot with IsEnabled. Avoid the deprecated per-flag
+// IsFeatureEnabled and GetFeatureFlag helpers.
 func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 	userId, _ := visitor(w, r)
 
 	showNewFeature := false
-	flags, err := a.posthog.EvaluateFlags(posthog.EvaluateFlagsPayload{
-		DistinctId: userId,
-		FlagKeys:   []string{"new-dashboard-feature"},
-	})
-	if err != nil {
-		// Flag evaluation failing should never take the page down — log it and
-		// fall back to the flag being off.
-		log.Printf("feature flag evaluation failed: %v", err)
-	} else {
-		showNewFeature = flags.IsEnabled("new-dashboard-feature")
+	if a.posthog != nil {
+		flags, err := a.posthog.EvaluateFlags(posthog.EvaluateFlagsPayload{
+			DistinctId: userId,
+			FlagKeys:   []string{"new-dashboard-feature"},
+		})
+		if err != nil {
+			// Flag evaluation failing should never take the page down, so log it and fall back to false.
+			log.Printf("feature flag evaluation failed: %v", err)
+		} else {
+			showNewFeature = flags.IsEnabled("new-dashboard-feature")
+		}
 	}
 
 	body := "<p>You are seeing the <strong>standard</strong> dashboard.</p>"
 	if showNewFeature {
-		body = "<p>🎉 You are seeing the <strong>new</strong> dashboard feature!</p>"
+		body = "<p>You are seeing the <strong>new</strong> dashboard feature!</p>"
 	}
 	page(w, "Dashboard", body+fmt.Sprintf(`
 		<p>Flag <code>new-dashboard-feature</code> for <code>%s</code>: <strong>%t</strong></p>
@@ -438,8 +531,8 @@ func (a *app) dashboard(w http.ResponseWriter, r *http.Request) {
 // profile demonstrates error tracking.
 //
 // The Go SDK captures exceptions via posthog.NewDefaultException, which is then
-// enqueued like any other event. We deliberately trigger a failure, catch it,
-// and report it — the app keeps serving.
+// enqueued like any other event. We trigger a failure, catch it, and report it
+// while keeping the app serving.
 func (a *app) profile(w http.ResponseWriter, r *http.Request) {
 	userId, anonymous := visitor(w, r)
 
@@ -448,16 +541,20 @@ func (a *app) profile(w http.ResponseWriter, r *http.Request) {
 		caught = err.Error()
 		log.Printf("profile risky_operation failed: %v", err)
 
-		// Report the exception to PostHog error tracking. Arguments in order:
-		// timestamp, distinct id, exception type (shown as the title), message.
-		exception := posthog.NewDefaultException(
-			time.Now(),
-			userId,
-			"ProfileDataError",
-			caught,
-		)
-		exception.Options = options(anonymous)
-		a.posthog.Enqueue(exception)
+		if a.posthog != nil {
+			// Report the exception to PostHog error tracking. Arguments in order:
+			// timestamp, distinct id, exception type (shown as the title), message.
+			exception := posthog.NewDefaultException(
+				time.Now(),
+				userId,
+				"ProfileDataError",
+				caught,
+			)
+			exception.Options = options(anonymous)
+			if enqErr := a.posthog.Enqueue(exception); enqErr != nil {
+				log.Printf("failed to enqueue exception: %v", enqErr)
+			}
+		}
 	}
 
 	page(w, "Profile", fmt.Sprintf(`
@@ -487,13 +584,14 @@ func page(w http.ResponseWriter, title, body string) {
 // Command posthog-go-example is a tiny "burrito app" that mirrors the other
 // PostHog example apps. Each route shows one server-side integration point:
 //
-//	/          home / login form
+//	/          home and login form
 //	/login     user identification (capture with $set person properties)
+//	/logout    clear the signed-in session cookie
 //	/burrito   event tracking (burrito_considered)
 //	/dashboard feature flags (new-dashboard-feature via EvaluateFlags)
 //	/profile   error tracking (NewDefaultException)
 //
-// The PostHog client is created once and flushed on shutdown.
+// The PostHog client is created once when configured and flushed on shutdown.
 package main
 
 import (
@@ -507,24 +605,31 @@ import (
 )
 
 func main() {
-	// One client per process. Created here, shared by every handler, closed on
-	// shutdown so queued events flush before we exit.
-	client := newPostHogClient()
+	// One client per process when configured. Created here, shared by every handler,
+	// and closed on shutdown so queued events flush before exit.
+	client, err := newPostHogClient()
+	if err != nil {
+		log.Fatalf("failed to create PostHog client: %v", err)
+	}
 
-	a := &app{posthog: client}
+	a := &app{
+		posthog: client,
+		users:   make(map[string]string),
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", a.home)
 	mux.HandleFunc("/login", a.login)
+	mux.HandleFunc("/logout", a.logout)
 	mux.HandleFunc("/burrito", a.burrito)
 	mux.HandleFunc("/dashboard", a.dashboard)
 	mux.HandleFunc("/profile", a.profile)
 
 	srv := &http.Server{Addr: ":8000", Handler: mux}
 
-	// Graceful shutdown: on SIGINT/SIGTERM, stop the server and Close() the
+	// Graceful shutdown: on SIGINT or SIGTERM, stop the server and Close() the
 	// PostHog client so the background batch of events is flushed before exit.
-	// Close() blocks until the queue drains — skipping it can drop events.
+	// Close() blocks until the queue drains, and skipping it can drop events.
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
@@ -544,9 +649,11 @@ func main() {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
 
-	// Flush and shut down the PostHog client.
-	if err := client.Close(); err != nil {
-		log.Printf("error closing PostHog client: %v", err)
+	// Flush and shut down the PostHog client when configured.
+	if client != nil {
+		if err := client.Close(); err != nil {
+			log.Printf("error closing PostHog client: %v", err)
+		}
 	}
 	log.Println("bye")
 }
@@ -561,49 +668,44 @@ func main() {
 package main
 
 import (
-	"log"
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/posthog/posthog-go/v2"
 )
 
-// newPostHogClient builds the single, process-wide PostHog client.
+// newPostHogClient builds the single process-wide PostHog client when configured.
 //
 // Key integration points demonstrated here:
-//   - One client per process. This is called exactly once from main and the
-//     returned client is shared by every request handler. Never construct a new
-//     client per request — the SDK batches events on a background goroutine, and
-//     a fresh client per request would defeat that and leak resources.
+//   - One client per process. This is called once from main and the returned client
+//     is shared by every request handler. Never construct a new client per request,
+//     because the SDK batches events on a background goroutine.
 //   - Config from the environment. The project token and host come from env vars
 //     (see .env.example) so secrets never live in source.
-//   - Fail loudly, but never break the app. A blank token logs a clear warning
-//     and we continue with a client anyway; the app stays up, and the missing
-//     config is obvious in the logs.
-func newPostHogClient() posthog.Client {
-	projectToken := os.Getenv("POSTHOG_PROJECT_TOKEN")
+//   - Skip client creation when unconfigured. A missing token logs a clear warning
+//     outside production and returns nil instead of initializing with a blank key.
+func newPostHogClient() (posthog.Client, error) {
+	// Read the project token optionally and never call posthog.NewWithConfig with an empty or fallback key,
+	// so unconfigured runs skip background batching cleanly.
+	projectToken := strings.TrimSpace(os.Getenv("POSTHOG_PROJECT_TOKEN"))
+	if projectToken == "" {
+		if os.Getenv("GO_ENV") != "production" && os.Getenv("APP_ENV") != "production" {
+			slog.Warn("POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured")
+		}
+		return nil, nil
+	}
 
-	host := os.Getenv("POSTHOG_HOST")
+	host := strings.TrimSpace(os.Getenv("POSTHOG_HOST"))
 	if host == "" {
 		host = "https://us.i.posthog.com"
 	}
 
-	if projectToken == "" {
-		log.Println("WARNING: POSTHOG_PROJECT_TOKEN is not set. PostHog events will " +
-			"not be delivered. Set it in your environment (see .env.example) to enable analytics.")
-	}
-
-	// Endpoint is the ingestion/flags host. We do not set PersonalApiKey here:
-	// EvaluateFlags works against the flags endpoint with just the project token.
-	client, err := posthog.NewWithConfig(projectToken, posthog.Config{
+	// Endpoint is the ingestion and flags host. We do not set PersonalApiKey here,
+	// because EvaluateFlags works against the flags endpoint with just the project token.
+	return posthog.NewWithConfig(projectToken, posthog.Config{
 		Endpoint: host,
 	})
-	if err != nil {
-		// NewWithConfig only errors on an invalid interval/config, not on a bad
-		// token, so this is a genuine programmer error — fail fast.
-		log.Fatalf("failed to create PostHog client: %v", err)
-	}
-
-	return client
 }
 
 ```

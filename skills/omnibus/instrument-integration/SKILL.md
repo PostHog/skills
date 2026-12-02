@@ -6,6 +6,7 @@ description: >-
   SDK installation, provider setup, and basic configuration for any framework.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog SDK integration

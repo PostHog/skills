@@ -37,182 +37,164 @@ Run this command in your project directory to add PostHog to your Rails project.
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the gems
 
-    ## Install the gems
+Required
 
-    Required
+Add the `posthog-ruby` and `posthog-rails` gems to your Gemfile:
 
-    Add the `posthog-ruby` and `posthog-rails` gems to your Gemfile:
+Gemfile
 
-    Gemfile
+```ruby
+gem "posthog-ruby", "~> 3.0"
+gem "posthog-rails", "~> 3.0"
+```
 
-    ```ruby
-    gem "posthog-ruby", "~> 3.0"
-    gem "posthog-rails", "~> 3.0"
-    ```
+Then run:
 
-    Then run:
+Terminal
 
-    Terminal
+```bash
+bundle install
+```
 
-    ```bash
-    bundle install
-    ```
+## Generate the initializer
 
-2.  2
+Required
 
-    ## Generate the initializer
+Run the install generator to create the PostHog initializer:
 
-    Required
+Terminal
 
-    Run the install generator to create the PostHog initializer:
+```bash
+rails generate posthog:install
+```
 
-    Terminal
+This will create `config/initializers/posthog.rb` with sensible defaults and documentation.
 
-    ```bash
-    rails generate posthog:install
-    ```
+## Configure PostHog
 
-    This will create `config/initializers/posthog.rb` with sensible defaults and documentation.
+Required
 
-3.  3
+Update `config/initializers/posthog.rb` with your project token and host:
 
-    ## Configure PostHog
+config/initializers/posthog.rb
 
-    Required
+```ruby
+PostHog.init do |config|
+  config.api_key = '<ph_project_token>'
+  config.host = 'https://us.i.posthog.com'
+end
+```
 
-    Update `config/initializers/posthog.rb` with your project token and host:
+## Send events
 
-    config/initializers/posthog.rb
+Recommended
 
-    ```ruby
-    PostHog.init do |config|
-      config.api_key = '<ph_project_token>'
-      config.host = 'https://us.i.posthog.com'
-    end
-    ```
+Once installed, you can manually send events to test your integration:
 
-4.  4
+Ruby
 
-    ## Send events
+```ruby
+PostHog.capture({
+    distinct_id: 'user_123',
+    event: 'button_clicked',
+    properties: {
+        button_name: 'signup'
+    }
+})
+```
 
-    Recommended
+## Configure error tracking
 
-    Once installed, you can manually send events to test your integration:
+Required
 
-    Ruby
+Update `config/initializers/posthog.rb` to enable automatic exception capture:
 
-    ```ruby
-    PostHog.capture({
-        distinct_id: 'user_123',
-        event: 'button_clicked',
-        properties: {
-            button_name: 'signup'
-        }
-    })
-    ```
+config/initializers/posthog.rb
 
-5.  5
+```ruby
+PostHog::Rails.configure do |config|
+  config.auto_capture_exceptions = true
+  config.report_rescued_exceptions = true
+  config.auto_instrument_active_job = true
+  config.capture_user_context = true
+  config.current_user_method = :current_user
+end
+```
 
-    ## Configure error tracking
+## Automatic exception capture
 
-    Required
+Recommended
 
-    Update `config/initializers/posthog.rb` to enable automatic exception capture:
+With `auto_capture_exceptions` enabled, exceptions are automatically captured from your controllers:
 
-    config/initializers/posthog.rb
+app/controllers/posts\_controller.rb
 
-    ```ruby
-    PostHog::Rails.configure do |config|
-      config.auto_capture_exceptions = true
-      config.report_rescued_exceptions = true
-      config.auto_instrument_active_job = true
-      config.capture_user_context = true
-      config.current_user_method = :current_user
-    end
-    ```
+```ruby
+class PostsController < ApplicationController
+  def show
+    @post = Post.find(params[:id])
+    # Any exception here is automatically captured
+  end
+end
+```
 
-6.  6
+## Background jobs
 
-    ## Automatic exception capture
+Optional
 
-    Recommended
+When `auto_instrument_active_job` is enabled, ActiveJob exceptions are automatically captured:
 
-    With `auto_capture_exceptions` enabled, exceptions are automatically captured from your controllers:
+app/jobs/email\_job.rb
 
-    app/controllers/posts\_controller.rb
+```ruby
+class EmailJob < ApplicationJob
+  def perform(user_id)
+    user = User.find(user_id)
+    UserMailer.welcome(user).deliver_now
+    # Exceptions are automatically captured with job context
+  end
+end
+```
 
-    ```ruby
-    class PostsController < ApplicationController
-      def show
-        @post = Post.find(params[:id])
-        # Any exception here is automatically captured
-      end
-    end
-    ```
+## Manually capture exceptions
 
-7.  7
+Optional
 
-    ## Background jobs
+You can also manually capture exceptions that you handle in your application:
 
-    Optional
+Ruby
 
-    When `auto_instrument_active_job` is enabled, ActiveJob exceptions are automatically captured:
+```ruby
+PostHog.capture_exception(
+  exception,
+  current_user.id,
+  { custom_property: 'value' }
+)
+```
 
-    app/jobs/email\_job.rb
+## Verify error tracking
 
-    ```ruby
-    class EmailJob < ApplicationJob
-      def perform(user_id)
-        user = User.find(user_id)
-        UserMailer.welcome(user).deliver_now
-        # Exceptions are automatically captured with job context
-      end
-    end
-    ```
+Recommended
 
-8.  8
+*Confirm events are being sent to PostHog*
 
-    ## Manually capture exceptions
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    Optional
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-    You can also manually capture exceptions that you handle in your application:
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    Ruby
+## Link releases
 
-    ```ruby
-    PostHog.capture_exception(
-      exception,
-      current_user.id,
-      { custom_property: 'value' }
-    )
-    ```
+Optional
 
-9.  ## Verify error tracking
+Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
 
-    Recommended
+Let's continue to the next section.
 
-    *Confirm events are being sent to PostHog*
-
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
-
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
-
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
-
-10.  9
-
-     ## Link releases
-
-     Optional
-
-     Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
-
-     Let's continue to the next section.
-
-     [Link releases](https://posthog.com/docs/error-tracking/link-releases/ruby.md)
+[Link releases](https://posthog.com/docs/error-tracking/link-releases/ruby.md)
 
 The sections below cover additional capture options and user context.
 

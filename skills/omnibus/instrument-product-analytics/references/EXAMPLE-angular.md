@@ -16,7 +16,7 @@ This is an [Angular](https://angular.dev/) example demonstrating PostHog integra
 - **Product analytics**: Track user events and behaviors
 - **Session replay**: Record and replay user sessions
 - **Error tracking**: Capture and track errors
-- **User authentication**: Demo login system with PostHog user identification
+- **User authentication**: Demo login system with PostHog user identification and session restore
 - **SSR-safe**: Uses platform checks for browser-only PostHog calls
 - **Reverse proxy**: Point `NG_APP_POSTHOG_HOST` at a reverse proxy
 
@@ -30,15 +30,15 @@ pnpm install
 
 ### 2. Configure environment variables
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` in the root directory and fill in your PostHog project token:
 
 ```bash
-NG_APP_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+NG_APP_POSTHOG_PROJECT_TOKEN=
 NG_APP_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings).
-If the project token is not set, the app skips PostHog initialization and logs a warning in development.
+If the project token is not set, the app skips PostHog initialization and logs an error in development.
 
 ### 3. Run the development server
 
@@ -77,30 +77,33 @@ src/
 
 ### PostHog service (services/posthog.service.ts)
 
-A wrapper service that handles SSR safety and provides access to the PostHog instance:
+A wrapper service that handles SSR safety and exposes the initialized browser PostHog instance:
 
 ```typescript
 import { Injectable, inject, PLATFORM_ID } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
-import posthog from 'posthog-js';
+import posthog, { PostHogConfig } from 'posthog-js';
 
 @Injectable({ providedIn: 'root' })
 export class PostHogService {
   private readonly platformId = inject(PLATFORM_ID);
+  private initialized = false;
 
-  get posthog(): typeof posthog {
-    if (isPlatformBrowser(this.platformId)) {
+  get posthog(): typeof posthog | null {
+    if (isPlatformBrowser(this.platformId) && this.initialized) {
       return posthog;
     }
-    // Return a no-op proxy for SSR safety
-    return new Proxy({} as typeof posthog, {
-      get: () => () => undefined,
-    });
+    return null;
   }
 
-  init(apiKey: string, options: Partial<PostHogConfig>): void {
-    if (isPlatformBrowser(this.platformId)) {
-      posthog.init(apiKey, options);
+  init(apiKey: string | undefined, options: Partial<PostHogConfig>): void {
+    // Skip initialization when the project token is missing instead of passing an empty or placeholder key.
+    if (!apiKey?.trim()) {
+      return;
+    }
+    if (isPlatformBrowser(this.platformId) && !this.initialized) {
+      posthog.init(apiKey.trim(), options);
+      this.initialized = true;
     }
   }
 }
@@ -108,57 +111,69 @@ export class PostHogService {
 
 ### PostHog initialization (app.component.ts)
 
-PostHog is initialized in the root component's `ngOnInit`:
+PostHog is initialized in the root component's `ngOnInit`, and any persisted user session is re-identified after initialization:
 
 ```typescript
+import { AuthService } from './services/auth.service';
 import { PostHogService } from './services/posthog.service';
 import { environment } from '../environments/environment';
 
 export class AppComponent implements OnInit {
   private readonly posthogService = inject(PostHogService);
+  private readonly authService = inject(AuthService);
 
   ngOnInit(): void {
-    if (environment.posthogKey) {
-      this.posthogService.init(environment.posthogKey, {
+    const token = environment.posthogKey?.trim();
+    if (token) {
+      this.posthogService.init(token, {
         api_host: environment.posthogHost,
         defaults: '2026-08-30',
         capture_exceptions: true,
       });
+
+      const restoredUser = this.authService.user();
+      if (restoredUser) {
+        this.posthogService.posthog?.identify(restoredUser.id, {
+          username: restoredUser.username,
+        });
+      }
+    } else if (!environment.production) {
+      console.error(
+        'NG_APP_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NG_APP_POSTHOG_PROJECT_TOKEN is configured'
+      );
     }
   }
 }
 ```
 
-### User identification (services/auth.service.ts)
+### User identification and logout (services/auth.service.ts)
 
 ```typescript
-import { PostHogService } from './posthog.service';
-
-const posthogService = inject(PostHogService);
-
-posthogService.posthog.identify(username, {
-  username,
-  isNewUser,
+posthogService.posthog?.identify(user.id, {
+  username: user.username,
 });
+
+posthogService.posthog?.capture('user_logged_in', {
+  is_new_user: isNewUser,
+});
+
+// On logout from an authenticated session, capture before reset()
+posthogService.posthog?.capture('user_logged_out');
+posthogService.posthog?.reset();
 ```
 
 ### Event tracking (pages/burrito/burrito.component.ts)
 
 ```typescript
-import { PostHogService } from '../../services/posthog.service';
-
-const posthogService = inject(PostHogService);
-
-posthogService.posthog.capture('burrito_considered', {
-  total_considerations: count,
-  username: username,
+posthogService.posthog?.capture('burrito_considered', {
+  total_considerations: updatedCount,
 });
 ```
 
 ### Error tracking (pages/profile/profile.component.ts)
 
 ```typescript
-posthogService.posthog.captureException(error);
+posthogService.posthog?.captureException(error);
 ```
 
 ## Angular-specific details
@@ -169,11 +184,11 @@ This example uses Angular 21 with modern features:
 2. **Signals**: Reactive state management with Angular signals
 3. **SSR support**: Uses `isPlatformBrowser()` checks for SSR safety
 4. **Dependency injection**: PostHog wrapped in an injectable service
-5. **Environment files**: Read from `.env` at build time by `@ngx-env/builder` (variables use the `NG_APP_` prefix)
+5. **Environment files**: Read from `.env` at build time by `@ngx-env/builder` (variables use the `NG_APP_` prefix), with `fileReplacements` swapping `environment.production.ts` into production builds
 
 ## Environment variable handling
 
-Angular CLI doesn't natively support `.env` files. This project uses [`@ngx-env/builder`](https://github.com/chihab/ngx-env), which exposes `NG_APP_*` variables through `import.meta.env`. The files in `src/environments/` read them and default to an empty project token, which skips PostHog initialization.
+Angular CLI doesn't natively support `.env` files. This project uses [`@ngx-env/builder`](https://github.com/chihab/ngx-env), which exposes `NG_APP_*` variables through `import.meta.env`. The files in `src/environments/` read `NG_APP_POSTHOG_PROJECT_TOKEN` without a fallback string so missing configuration stays `undefined` and `AppComponent` skips PostHog initialization cleanly.
 
 ## Reverse proxy
 
@@ -196,7 +211,7 @@ Once the proxy is live, set `NG_APP_POSTHOG_HOST` to the proxy URL, for example 
 ## .env.example
 
 ```example
-NG_APP_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+NG_APP_POSTHOG_PROJECT_TOKEN=
 NG_APP_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -216,6 +231,7 @@ import {
 import { isPlatformBrowser } from '@angular/common';
 import { RouterOutlet } from '@angular/router';
 import { HeaderComponent } from './components/header/header.component';
+import { AuthService } from './services/auth.service';
 import { PostHogService } from './services/posthog.service';
 import { environment } from '../environments/environment';
 
@@ -231,20 +247,32 @@ import { environment } from '../environments/environment';
 export class AppComponent implements OnInit {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly posthogService = inject(PostHogService);
+  private readonly authService = inject(AuthService);
 
   ngOnInit(): void {
     if (!isPlatformBrowser(this.platformId)) {
       return;
     }
 
-    if (environment.posthogKey) {
-      this.posthogService.init(environment.posthogKey, {
+    const token = environment.posthogKey?.trim();
+    // Leave the client uninitialized when NG_APP_POSTHOG_PROJECT_TOKEN is missing rather than using a fallback key.
+    if (token) {
+      this.posthogService.init(token, {
         api_host: environment.posthogHost,
         defaults: '2026-08-30',
         capture_exceptions: true,
       });
+
+      const restoredUser = this.authService.user();
+      if (restoredUser) {
+        this.posthogService.posthog?.identify(restoredUser.id, {
+          username: restoredUser.username,
+        });
+      }
     } else if (!environment.production) {
-      console.warn('NG_APP_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog initialization.');
+      console.error(
+        'NG_APP_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NG_APP_POSTHOG_PROJECT_TOKEN is configured'
+      );
     }
   }
 }
@@ -487,15 +515,18 @@ export class BurritoComponent {
 
   handleConsideration(): void {
     const user = this.auth.user();
+    // Skip event capture when no authenticated user session is active.
     if (!user) return;
 
     this.auth.incrementBurritoConsiderations();
+    const updatedCount =
+      this.auth.user()?.burritoConsiderations ?? user.burritoConsiderations + 1;
     this.hasConsidered.set(true);
     setTimeout(() => this.hasConsidered.set(false), 2000);
 
-    this.posthogService.posthog.capture('burrito_considered', {
-      total_considerations: user.burritoConsiderations + 1,
-      username: user.username,
+    // Send only non-PII event metadata. Never include username or email in capture() properties.
+    this.posthogService.posthog?.capture('burrito_considered', {
+      total_considerations: updatedCount,
     });
   }
 }
@@ -688,7 +719,7 @@ export class ProfileComponent {
       throw new Error('Test error for PostHog error tracking');
     } catch (err) {
       const error = err as Error;
-      this.posthogService.posthog.captureException(error);
+      this.posthogService.posthog?.captureException(error);
       console.error('Captured error:', err);
       alert('Error captured and sent to PostHog!');
     }
@@ -713,8 +744,20 @@ import { isPlatformBrowser } from '@angular/common';
 import { PostHogService } from './posthog.service';
 
 export interface User {
+  id: string;
   username: string;
   burritoConsiderations: number;
+}
+
+// Stands in for your auth system, giving each username a stable UUID like a database primary key.
+// Identify with that id, never with the username or email.
+function getUserId(username: string): string {
+  const key = `demo-user-id:${username}`;
+  const existing = window.localStorage.getItem(key);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  window.localStorage.setItem(key, id);
+  return id;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -722,7 +765,7 @@ export class AuthService {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly posthogService = inject(PostHogService);
 
-  // In-memory user store (matches TanStack behavior)
+  // In-memory user store for the current browser session
   private readonly users = new Map<string, User>();
 
   // Signals for reactive state
@@ -733,55 +776,85 @@ export class AuthService {
   readonly isAuthenticated = computed(() => this._user() !== null);
 
   constructor() {
-    // Initialize from localStorage on browser
+    // Restore persisted demo session from localStorage on browser startup
     if (isPlatformBrowser(this.platformId)) {
-      const storedUsername = localStorage.getItem('currentUser');
-      if (storedUsername) {
-        const existingUser = this.users.get(storedUsername);
-        if (existingUser) {
-          this._user.set(existingUser);
+      const raw = localStorage.getItem('currentUser');
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as Partial<User>;
+          // Only restore a complete user record that carries a stable id and username.
+          if (
+            typeof parsed?.id === 'string' &&
+            parsed.id &&
+            typeof parsed?.username === 'string' &&
+            parsed.username.trim()
+          ) {
+            const restored: User = {
+              id: parsed.id,
+              username: parsed.username.trim(),
+              burritoConsiderations:
+                typeof parsed.burritoConsiderations === 'number'
+                  ? parsed.burritoConsiderations
+                  : 0,
+            };
+            this.users.set(restored.username, restored);
+            this._user.set(restored);
+          } else {
+            localStorage.removeItem('currentUser');
+          }
+        } catch {
+          localStorage.removeItem('currentUser');
         }
       }
     }
   }
 
   login(username: string, password: string): boolean {
-    if (!username || !password) {
+    const trimmedUsername = username.trim();
+    // Reject blank credentials so we never identify or capture login events without a valid user identity.
+    if (!trimmedUsername || !password) {
       return false;
     }
 
-    // Get or create user in local map (no API call)
-    let user = this.users.get(username);
+    let user = this.users.get(trimmedUsername);
     const isNewUser = !user;
 
     if (!user) {
-      user = { username, burritoConsiderations: 0 };
-      this.users.set(username, user);
+      user = {
+        id: getUserId(trimmedUsername),
+        username: trimmedUsername,
+        burritoConsiderations: 0,
+      };
+      this.users.set(trimmedUsername, user);
     }
 
     this._user.set(user);
 
     if (isPlatformBrowser(this.platformId)) {
-      localStorage.setItem('currentUser', username);
+      localStorage.setItem('currentUser', JSON.stringify(user));
     }
 
-    // PostHog identification (client-side only)
-    this.posthogService.posthog.identify(username, {
-      username,
-      isNewUser,
+    this.posthogService.posthog?.identify(user.id, {
+      username: user.username,
     });
 
-    this.posthogService.posthog.capture('user_logged_in', {
-      username,
-      isNewUser,
+    // Omit username and other PII from event properties. Keep user attributes on identify() person properties.
+    this.posthogService.posthog?.capture('user_logged_in', {
+      is_new_user: isNewUser,
     });
 
     return true;
   }
 
   logout(): void {
-    this.posthogService.posthog.capture('user_logged_out');
-    this.posthogService.posthog.reset();
+    const currentUser = this._user();
+    // Only capture logout and reset PostHog when signing out of an authenticated session.
+    if (!currentUser) {
+      return;
+    }
+
+    this.posthogService.posthog?.capture('user_logged_out');
+    this.posthogService.posthog?.reset();
 
     this._user.set(null);
 
@@ -793,12 +866,15 @@ export class AuthService {
   incrementBurritoConsiderations(): void {
     const currentUser = this._user();
     if (currentUser) {
-      const updated = {
+      const updated: User = {
         ...currentUser,
         burritoConsiderations: currentUser.burritoConsiderations + 1,
       };
       this.users.set(currentUser.username, updated);
       this._user.set(updated);
+      if (isPlatformBrowser(this.platformId)) {
+        localStorage.setItem('currentUser', JSON.stringify(updated));
+      }
     }
   }
 }
@@ -820,22 +896,22 @@ export class PostHogService {
   private initialized = false;
 
   /**
-   * The posthog instance. Use this directly to call posthog methods.
-   * Returns the actual posthog instance on browser, or a no-op proxy on server.
+   * Returns the initialized browser PostHog client, or null on the server or when unconfigured.
    */
-  get posthog(): typeof posthog {
+  get posthog(): typeof posthog | null {
     if (isPlatformBrowser(this.platformId) && this.initialized) {
       return posthog;
     }
-    // Return a no-op proxy for SSR safety
-    return new Proxy({} as typeof posthog, {
-      get: () => () => undefined,
-    });
+    return null;
   }
 
-  init(apiKey: string, options: Partial<PostHogConfig>): void {
+  init(apiKey: string | undefined, options: Partial<PostHogConfig>): void {
+    // Skip initialization when the project token is missing instead of passing an empty or placeholder key.
+    if (!apiKey?.trim()) {
+      return;
+    }
     if (isPlatformBrowser(this.platformId) && !this.initialized) {
-      posthog.init(apiKey, options);
+      posthog.init(apiKey.trim(), options);
       this.initialized = true;
     }
   }
@@ -849,10 +925,11 @@ export class PostHogService {
 
 ```ts
 // Define the type of the environment variables.
+// Leave NG_APP_POSTHOG_PROJECT_TOKEN optional so missing configuration stays undefined instead of defaulting to an empty string.
 declare interface Env {
   readonly NODE_ENV: string;
-  readonly NG_APP_POSTHOG_PROJECT_TOKEN: string;
-  readonly NG_APP_POSTHOG_HOST: string;
+  readonly NG_APP_POSTHOG_PROJECT_TOKEN: string | undefined;
+  readonly NG_APP_POSTHOG_HOST: string | undefined;
 }
 
 // Use import.meta.env.YOUR_ENV_VAR in your code.
@@ -864,25 +941,17 @@ declare interface ImportMeta {
 
 ---
 
-## src/environments/environment.prod.ts
-
-```ts
-export const environment = {
-  production: true,
-  posthogKey: import.meta.env['NG_APP_POSTHOG_PROJECT_TOKEN'] || '',
-  posthogHost: import.meta.env['NG_APP_POSTHOG_HOST'] || 'https://us.i.posthog.com',
-};
-
-```
-
----
-
 ## src/environments/environment.production.ts
 
 ```ts
-export const environment = {
+// Leave posthogKey undefined when NG_APP_POSTHOG_PROJECT_TOKEN is unset rather than defaulting to an empty string.
+export const environment: {
+  production: boolean;
+  posthogKey: string | undefined;
+  posthogHost: string;
+} = {
   production: true,
-  posthogKey: import.meta.env['NG_APP_POSTHOG_PROJECT_TOKEN'] || '',
+  posthogKey: import.meta.env['NG_APP_POSTHOG_PROJECT_TOKEN'],
   posthogHost: import.meta.env['NG_APP_POSTHOG_HOST'] || 'https://us.i.posthog.com',
 };
 
@@ -893,9 +962,14 @@ export const environment = {
 ## src/environments/environment.ts
 
 ```ts
-export const environment = {
+// Leave posthogKey undefined when NG_APP_POSTHOG_PROJECT_TOKEN is unset rather than defaulting to an empty string.
+export const environment: {
+  production: boolean;
+  posthogKey: string | undefined;
+  posthogHost: string;
+} = {
   production: false,
-  posthogKey: import.meta.env['NG_APP_POSTHOG_PROJECT_TOKEN'] || '',
+  posthogKey: import.meta.env['NG_APP_POSTHOG_PROJECT_TOKEN'],
   posthogHost: import.meta.env['NG_APP_POSTHOG_HOST'] || 'https://us.i.posthog.com',
 };
 

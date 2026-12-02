@@ -19,7 +19,7 @@ Using Remix v3? It is now React Router v7 framework mode. See the `react-react-r
 - **Session replay**: recordings start with `posthog-js`
 - **Feature flags**: `useFeatureFlagEnabled()` gates a tip on the burrito page
 - **Error tracking**: an `ErrorBoundary` and `captureException()` in the browser, and Remix's `handleError` on the server
-- **User identification**: a demo sign-in that calls `identify()`, and a sign-out that calls `reset()`
+- **User identification**: a demo sign-in that persists session state in `localStorage`, calls `identify()` on sign-in and reload, and captures `user_logged_out` before `reset()` on sign-out
 - **Server and browser linked**: `tracing_headers` sends the PostHog distinct id and session id to the server routes
 - **Reverse proxy**: PostHog traffic goes through `/ingest`
 
@@ -35,16 +35,16 @@ npm install
 
 ### 2. Configure environment variables
 
-Copy `.env.example` to `.env`:
+Copy `.env.example` to `.env` and fill in your PostHog project token:
 
 ```bash
-VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=
 VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 Get your project token from your [PostHog project settings](https://app.posthog.com/project/settings). Use `https://eu.i.posthog.com` as the host for an EU Cloud project.
 
-Vite reads these at build time, so rebuild after you change them. If the token is missing, the app still builds and runs, skips PostHog, and logs a warning outside production.
+Vite reads these at build time, so rebuild after you change them. If the token is missing, the app still builds and runs and skips PostHog. The browser logs an error in development, and the server logs a warning outside production.
 
 ### 3. Run the app
 
@@ -57,14 +57,14 @@ pnpm build && pnpm start
 
 ```
 app/
-├── auth.tsx             # In-memory demo auth context
+├── auth.tsx             # Demo auth context persisted in localStorage with session-restore identify
 ├── entry.server.tsx     # Server entry, handleError reports server errors
 ├── posthog.server.ts    # posthog-node client and capture helpers
 ├── provider.tsx         # posthog-js initialization and PostHogProvider
 ├── root.tsx             # Layout, providers and ErrorBoundary
 └── routes/
-    ├── _index.tsx       # Sign-in page: identify and reset
-    ├── burrito.tsx      # Server action with a server-side event, feature flag, error capture
+    ├── _index.tsx       # Sign-in page with identify, login/logout capture, and reset
+    ├── burrito.tsx      # Signed-in server action with a server-side event, feature flag, error capture
     └── ingest.$.tsx     # Reverse proxy to PostHog
 ```
 
@@ -73,41 +73,53 @@ app/
 ### Browser initialization (provider.tsx)
 
 ```typescript
-posthog.init(token, {
-  api_host: "/ingest",
-  ui_host: "https://us.posthog.com",
-  defaults: "2026-08-30",
-  tracing_headers: [window.location.hostname],
-});
+const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
+
+if (token) {
+  posthog.init(token, {
+    api_host: "/ingest",
+    ui_host: "https://us.posthog.com",
+    defaults: "2026-08-30",
+    tracing_headers: [window.location.hostname],
+  });
+}
 ```
 
-`posthog-js` and `@posthog/react` are listed under `ssr.noExternal` in `vite.config.ts` so Vite bundles them for server rendering. `PHProvider` initializes PostHog after hydration and wraps the app in `PostHogProvider`.
+`posthog-js` and `@posthog/react` are listed under `ssr.noExternal` in `vite.config.ts` so Vite bundles them for server rendering. `PHProvider` initializes PostHog after hydration when a token is configured and wraps the app in `PostHogProvider`.
 
-### Identify and reset (routes/_index.tsx)
+### Identify, session restore and reset (auth.tsx, routes/_index.tsx)
 
 ```typescript
-posthog.identify(username, { username });
-posthog.capture("user_logged_in");
+posthog?.identify(getUserId(trimmed), { username: trimmed });
+posthog?.capture("user_logged_in", { login_method: "username" });
 
-posthog.reset(); // on sign-out
+// On sign-out from an authenticated session, capture before reset()
+posthog?.capture("user_logged_out");
+posthog?.reset();
 ```
 
-Identify once when the user signs in, with your own stable user id (a primary key or UUID, never an email), and call `reset()` on sign-out.
+Identify with your own stable user id (a primary key or UUID, never a username or email) on sign-in and when `AuthProvider` restores a saved session on reload. Capture `user_logged_out` before calling `reset()` on sign-out.
 
 ### Server-side client (posthog.server.ts)
 
-One `PostHog` client is created per process. Remix handlers are short-lived, so it sends each event straight away (`flushAt: 1`, `flushInterval: 0`, a short `requestTimeout`, no retries) and each helper awaits `posthog.flush().catch(() => {})` so a PostHog outage never fails a request.
+One `PostHog` client is created per process when `VITE_PUBLIC_POSTHOG_PROJECT_TOKEN` is set. Remix handlers are short-lived, so it sends each event straight away (`flushAt: 1`, `flushInterval: 0`, `requestTimeout: 2000`, `fetchRetryCount: 0`, `enableExceptionAutocapture: true`) and each helper awaits `posthog.flush().catch(() => {})` so a PostHog outage never fails a request.
 
 ```typescript
+const distinctId = request.headers.get("X-POSTHOG-DISTINCT-ID")?.trim();
+if (!distinctId) return;
+
 posthog.capture({
-  distinctId: identity.distinctId,
+  distinctId,
   event,
-  properties: { ...properties, ...identity.properties },
+  properties: {
+    ...properties,
+    ...(sessionId && { $session_id: sessionId }),
+  },
 });
 await posthog.flush().catch(() => {});
 ```
 
-Identity belongs to the request. `posthog-js` adds `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers to same-origin requests, and the helpers use them so server events land on the same person and session as the browser. A request without them gets a random id and the `process_person_profile: false` option, so it never shares one person with other visitors.
+Identity belongs to the request. `posthog-js` adds `X-POSTHOG-DISTINCT-ID` and `X-POSTHOG-SESSION-ID` headers to same-origin requests, and `captureEvent` requires `X-POSTHOG-DISTINCT-ID` so signed-in user actions land on the same person and session as the browser instead of inventing a fallback id. Unhandled server errors reported through `captureError` can happen for signed-out visitors without tracing headers, so `identityFrom(request)` generates a per-request UUID with `process_person_profile: false` rather than a shared literal id.
 
 ### Server events (routes/burrito.tsx)
 
@@ -133,7 +145,8 @@ export function handleError(error: unknown, { request }: { request: Request }) {
 ```typescript
 const showTip = useFeatureFlagEnabled("burrito-tip");
 
-posthog.captureException(error); // in the root ErrorBoundary and in event handlers
+if (isRouteErrorResponse(error)) return;
+posthog?.captureException(error);
 ```
 
 ## Reverse proxy
@@ -142,7 +155,7 @@ Ad blockers drop events sent to PostHog's domain. This example sends them throug
 
 The region comes from `VITE_PUBLIC_POSTHOG_HOST`. The route derives the ingestion host, the assets host (`-assets.i.posthog.com`) and `ui_host` (`https://us.posthog.com` or `https://eu.posthog.com`) from that one value.
 
-Pick a proxy path unique to your app rather than a common name such as `/analytics` or `/telemetry`. Every PostHog request passes through your server, which can add bandwidth cost on serverless hosts. The [managed reverse proxy](https://posthog.com/docs/advanced/proxy/managed-reverse-proxy.md) avoids that.
+Pick a proxy path unique to your app rather than a common name such as `/analytics` or `/telemetry`. Every PostHog request passes through your server, which can add bandwidth cost on serverless hosts. The [managed reverse proxy](https://posthog.com/docs/advanced/proxy/managed-reverse-proxy) avoids that.
 
 ## Learn more
 
@@ -155,7 +168,7 @@ Pick a proxy path unique to your app rather than a common name such as `/analyti
 
 ```example
 # Get your PostHog project token from: https://app.posthog.com/project/settings
-VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+VITE_PUBLIC_POSTHOG_PROJECT_TOKEN=
 # Ingestion host: https://us.i.posthog.com or https://eu.i.posthog.com
 VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
@@ -166,7 +179,19 @@ VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ## app/auth.tsx
 
 ```tsx
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
+import { usePostHog } from "@posthog/react";
+
+// Stands in for your auth system, giving each username a stable UUID like a database primary key.
+// Identify with that id, never with the username or email.
+export function getUserId(username: string): string {
+  const key = `demo-user-id:${username}`;
+  const existing = window.localStorage.getItem(key);
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  window.localStorage.setItem(key, id);
+  return id;
+}
 
 const AuthContext = createContext<{
   user: string | null;
@@ -174,7 +199,27 @@ const AuthContext = createContext<{
 } | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<string | null>(null);
+  const posthog = usePostHog();
+  const [user, setUserState] = useState<string | null>(null);
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("currentUser")?.trim();
+    // Skip session restore and identify when no signed-in user is stored in localStorage.
+    if (!saved) return;
+
+    setUserState(saved);
+    posthog?.identify(getUserId(saved), { username: saved });
+  }, [posthog]);
+
+  const setUser = (nextUser: string | null) => {
+    const trimmed = nextUser?.trim() || null;
+    setUserState(trimmed);
+    if (trimmed) {
+      window.localStorage.setItem("currentUser", trimmed);
+    } else {
+      window.localStorage.removeItem("currentUser");
+    }
+  };
 
   return <AuthContext.Provider value={{ user, setUser }}>{children}</AuthContext.Provider>;
 }
@@ -270,9 +315,15 @@ export default function handleRequest(
 ```ts
 import { PostHog } from "posthog-node";
 
-const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN;
+// Leave missing tokens unset and return null rather than constructing a PostHog client with a placeholder key.
+const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
 
-if (!token && process.env.NODE_ENV !== "production") {
+const globalWarnState = globalThis as typeof globalThis & {
+  __posthogRemixMissingTokenWarned?: boolean;
+};
+
+if (!token && process.env.NODE_ENV !== "production" && !globalWarnState.__posthogRemixMissingTokenWarned) {
+  globalWarnState.__posthogRemixMissingTokenWarned = true;
   console.warn(
     "VITE_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is configured"
   );
@@ -281,7 +332,7 @@ if (!token && process.env.NODE_ENV !== "production") {
 // One client for the whole process. Remix handlers are short-lived, so send each event straight away.
 export const posthog = token
   ? new PostHog(token, {
-      host: import.meta.env.VITE_PUBLIC_POSTHOG_HOST,
+      host: import.meta.env.VITE_PUBLIC_POSTHOG_HOST || "https://us.i.posthog.com",
       flushAt: 1,
       flushInterval: 0,
       requestTimeout: 2000,
@@ -290,18 +341,28 @@ export const posthog = token
     })
   : null;
 
-// posthog-js adds these headers to same-origin requests because of `tracing_headers`.
-// Without them the visitor is anonymous: use a random id and skip creating a person profile.
+// posthog-js attaches X-POSTHOG-DISTINCT-ID and X-POSTHOG-SESSION-ID to same-origin requests via tracing_headers.
+// When an unauthenticated visitor or server error request lacks a distinct id, generate a per-request UUID with process_person_profile set to false instead of a shared literal string.
 function identityFrom(request: Request) {
-  const distinctId = request.headers.get("X-POSTHOG-DISTINCT-ID");
-  const sessionId = request.headers.get("X-POSTHOG-SESSION-ID");
+  const distinctId = request.headers.get("X-POSTHOG-DISTINCT-ID")?.trim();
+  const sessionId = request.headers.get("X-POSTHOG-SESSION-ID")?.trim();
+
+  if (distinctId) {
+    return {
+      distinctId,
+      properties: {
+        ...(sessionId && { $session_id: sessionId }),
+      },
+      options: {},
+    };
+  }
 
   return {
-    distinctId: distinctId ?? crypto.randomUUID(),
+    distinctId: crypto.randomUUID(),
     properties: {
       ...(sessionId && { $session_id: sessionId }),
     },
-    options: distinctId ? {} : { process_person_profile: false },
+    options: { process_person_profile: false },
   };
 }
 
@@ -312,12 +373,18 @@ export async function captureEvent(
 ) {
   if (!posthog) return;
 
-  const identity = identityFrom(request);
+  const distinctId = request.headers.get("X-POSTHOG-DISTINCT-ID")?.trim();
+  const sessionId = request.headers.get("X-POSTHOG-SESSION-ID")?.trim();
+  // Signed-in user action routes require the browser's PostHog distinct id header, so skip capture when it is missing instead of inventing a fallback id.
+  if (!distinctId) return;
+
   posthog.capture({
-    distinctId: identity.distinctId,
+    distinctId,
     event,
-    properties: { ...properties, ...identity.properties },
-    options: identity.options,
+    properties: {
+      ...properties,
+      ...(sessionId && { $session_id: sessionId }),
+    },
   });
   await posthog.flush().catch(() => {});
 }
@@ -345,12 +412,14 @@ import { useEffect, useState } from "react";
 import posthog from "posthog-js";
 import { PostHogProvider } from "@posthog/react";
 
-const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN;
+// Read the project token without a fallback value so missing configuration skips PostHog instead of using a placeholder key.
+const token = import.meta.env.VITE_PUBLIC_POSTHOG_PROJECT_TOKEN?.trim();
 
 export function PHProvider({ children }: { children: React.ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
+    // Only initialize posthog-js when a real project token is configured.
     if (token) {
       posthog.init(token, {
         api_host: "/ingest",
@@ -363,7 +432,7 @@ export function PHProvider({ children }: { children: React.ReactNode }) {
         tracing_headers: [window.location.hostname],
       });
     } else if (import.meta.env.DEV) {
-      console.warn(
+      console.error(
         "VITE_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once VITE_PUBLIC_POSTHOG_PROJECT_TOKEN is configured"
       );
     }
@@ -371,7 +440,7 @@ export function PHProvider({ children }: { children: React.ReactNode }) {
     setHydrated(true);
   }, []);
 
-  if (!hydrated) return <>{children}</>;
+  if (!hydrated || !token) return <>{children}</>;
   return <PostHogProvider client={posthog}>{children}</PostHogProvider>;
 }
 
@@ -432,7 +501,9 @@ export function ErrorBoundary() {
   const posthog = usePostHog();
 
   useEffect(() => {
-    posthog.captureException(error);
+    // Skip expected HTTP route responses such as 404s so only unexpected errors are reported.
+    if (isRouteErrorResponse(error)) return;
+    posthog?.captureException(error);
   }, [error, posthog]);
 
   return (
@@ -454,18 +525,7 @@ import { useState } from "react";
 import { usePostHog } from "@posthog/react";
 import type { MetaFunction } from "@remix-run/node";
 
-import { useAuth } from "../auth";
-
-// Stands in for your auth system: each username gets a stable user id, the way a user
-// record's primary key would. Identify with that id, never with the username or email.
-function getUserId(username: string): string {
-  const key = `demo-user-id:${username}`;
-  const existing = window.localStorage.getItem(key);
-  if (existing) return existing;
-  const id = crypto.randomUUID();
-  window.localStorage.setItem(key, id);
-  return id;
-}
+import { getUserId, useAuth } from "../auth";
 
 export const meta: MetaFunction = () => [{ title: "Burrito consideration app" }];
 
@@ -476,16 +536,22 @@ export default function Index() {
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!username) return;
+    const trimmed = username.trim();
+    // Reject blank usernames so we never call identify or capture login without a valid user identity.
+    if (!trimmed) return;
 
-    posthog.identify(getUserId(username), { username });
-    posthog.capture("user_logged_in");
-    setUser(username);
+    posthog?.identify(getUserId(trimmed), { username: trimmed });
+    posthog?.capture("user_logged_in", { login_method: "username" });
+    setUser(trimmed);
     setUsername("");
   };
 
   const handleLogout = () => {
-    posthog.reset();
+    // Only capture logout and reset PostHog when signing out of an authenticated session.
+    if (!user) return;
+
+    posthog?.capture("user_logged_out");
+    posthog?.reset();
     setUser(null);
   };
 
@@ -531,12 +597,14 @@ const considerations = new Map<string, number>();
 
 export async function action({ request }: ActionFunctionArgs) {
   const formData = await request.formData();
-  const username = String(formData.get("username") ?? "");
+  const username = String(formData.get("username") ?? "").trim();
+  // Reject unauthenticated submissions before updating state or capturing a signed-in user action event.
   if (!username) return Response.json({ error: "Username required" }, { status: 400 });
 
   const count = (considerations.get(username) ?? 0) + 1;
   considerations.set(username, count);
 
+  // Send only non-PII event metadata. captureEvent links the event via X-POSTHOG-DISTINCT-ID and skips capture if absent.
   await captureEvent(request, "burrito_considered", { total_considerations: count });
 
   return { count };
@@ -557,7 +625,7 @@ export default function Burrito() {
     try {
       throw new Error("Demo caught burrito error");
     } catch (err) {
-      posthog.captureException(err);
+      posthog?.captureException(err);
     }
   };
 

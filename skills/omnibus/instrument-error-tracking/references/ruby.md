@@ -24,115 +24,105 @@ Run this command in your project directory to add PostHog to your Ruby project. 
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the gem
 
-    ## Install the gem
+Required
 
-    Required
+Add the PostHog Ruby gem to your Gemfile:
 
-    Add the PostHog Ruby gem to your Gemfile:
+Gemfile
 
-    Gemfile
+```ruby
+gem "posthog-ruby", "~> 3.0"
+```
 
-    ```ruby
-    gem "posthog-ruby", "~> 3.0"
-    ```
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Initialize the PostHog client with your project token and host:
 
-    Required
+Ruby
 
-    Initialize the PostHog client with your project token and host:
+```ruby
+require 'posthog'
 
-    Ruby
+posthog = PostHog::Client.new({
+    api_key: "<ph_project_token>",
+    host: "https://us.i.posthog.com",
+    on_error: Proc.new { |status, msg| print msg }
+})
+```
 
-    ```ruby
-    require 'posthog'
-    
-    posthog = PostHog::Client.new({
-        api_key: "<ph_project_token>",
-        host: "https://us.i.posthog.com",
-        on_error: Proc.new { |status, msg| print msg }
-    })
-    ```
+## Send events
 
-3.  3
+Recommended
 
-    ## Send events
+Once installed, you can manually send events to test your integration:
 
-    Recommended
+Ruby
 
-    Once installed, you can manually send events to test your integration:
+```ruby
+posthog.capture({
+    distinct_id: 'user_123',
+    event: 'button_clicked',
+    properties: {
+        button_name: 'signup'
+    }
+})
+```
 
-    Ruby
+## Manually capture exceptions
 
-    ```ruby
-    posthog.capture({
-        distinct_id: 'user_123',
-        event: 'button_clicked',
-        properties: {
-            button_name: 'signup'
-        }
-    })
-    ```
+Required
 
-4.  4
+> **Using Ruby on Rails?** The `posthog-rails` gem provides automatic exception capture for controllers and background jobs. Select "Ruby on Rails" from the SDK list for setup instructions.
 
-    ## Manually capture exceptions
+To capture exceptions in your Ruby application, use the `capture_exception` method:
 
-    Required
+Ruby
 
-    > **Using Ruby on Rails?** The `posthog-rails` gem provides automatic exception capture for controllers and background jobs. Select "Ruby on Rails" from the SDK list for setup instructions.
+```ruby
+begin
+  # Code that might raise an exception
+  raise StandardError, "Something went wrong"
+rescue => e
+  posthog.capture_exception(
+    e,
+    'user_distinct_id',
+    {
+      custom_property: 'custom_value'
+    }
+  )
+end
+```
 
-    To capture exceptions in your Ruby application, use the `capture_exception` method:
+The `capture_exception` method accepts the following parameters:
 
-    Ruby
+| Param | Type | Description |
+| --- | --- | --- |
+| `exception` | `Exception` | The exception object to capture (required) |
+| `distinct_id` | `String` | The distinct ID of the user (optional) |
+| `additional_properties` | `Hash` | Additional properties to attach to the exception event (optional) |
 
-    ```ruby
-    begin
-      # Code that might raise an exception
-      raise StandardError, "Something went wrong"
-    rescue => e
-      posthog.capture_exception(
-        e,
-        'user_distinct_id',
-        {
-          custom_property: 'custom_value'
-        }
-      )
-    end
-    ```
+## Verify error tracking
 
-    The `capture_exception` method accepts the following parameters:
+Recommended
 
-    | Param | Type | Description |
-    | --- | --- | --- |
-    | `exception` | `Exception` | The exception object to capture (required) |
-    | `distinct_id` | `String` | The distinct ID of the user (optional) |
-    | `additional_properties` | `Hash` | Additional properties to attach to the exception event (optional) |
+*Confirm events are being sent to PostHog*
 
-5.  ## Verify error tracking
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    Recommended
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-    *Confirm events are being sent to PostHog*
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+## Link releases
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+Optional
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
 
-6.  5
+Let's continue to the next section.
 
-    ## Link releases
-
-    Optional
-
-    Great, you're capturing exceptions! To see which release each exception comes from, give your app the release ID when you deploy.
-
-    Let's continue to the next section.
-
-    [Link releases](https://posthog.com/docs/error-tracking/link-releases/ruby.md)
+[Link releases](https://posthog.com/docs/error-tracking/link-releases/ruby.md)

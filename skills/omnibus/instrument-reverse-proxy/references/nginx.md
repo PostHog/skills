@@ -67,46 +67,227 @@ Both options accomplish the same goal. Choose based on your infrastructure:
 
 ## Option 1: Direct installation
 
-1.  1
+## Install nginx
 
-    ## Install nginx
+Follow [nginx's installation guide](https://nginx.org/en/docs/install.html) for your operating system.
 
-    Follow [nginx's installation guide](https://nginx.org/en/docs/install.html) for your operating system.
+On Ubuntu/Debian:
 
-    On Ubuntu/Debian:
+```bash
+sudo apt update && sudo apt install nginx
+```
+
+## Configure nginx
+
+Create a new configuration file at `/etc/nginx/sites-available/yourpath-proxy`:
+
+```nginx
+# Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+# To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+map $http_authorization $posthog_authorization {
+    "~^Bearer ph[csx]_" $http_authorization;
+    default     "";
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name e.yourdomain.com;
+
+    # Allow large event batches and session recordings. The nginx default is 1MB.
+    client_max_body_size 64m;
+
+    resolver 8.8.8.8 8.8.4.4 valid=300s;
+    resolver_timeout 5s;
+
+    set $posthog_api_host us.i.posthog.com;
+    set $posthog_assets_host us-assets.i.posthog.com;
+
+    location /static/ {
+        proxy_pass https://$posthog_assets_host;
+        proxy_set_header Host $posthog_assets_host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name $posthog_assets_host;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    }
+
+    location /array/ {
+        proxy_pass https://$posthog_assets_host;
+        proxy_set_header Host $posthog_assets_host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization "";
+        proxy_ssl_server_name on;
+        proxy_ssl_name $posthog_assets_host;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    }
+
+    location / {
+        proxy_pass https://$posthog_api_host;
+        proxy_set_header Host $posthog_api_host;
+        proxy_set_header Cookie "";
+        proxy_set_header Authorization $posthog_authorization;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_ssl_server_name on;
+        proxy_ssl_name $posthog_api_host;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    }
+}
+```
+
+Replace `e.yourdomain.com` with your subdomain. Replace `us` with `eu` for EU region.
+
+Here's what each directive does:
+
+-   `resolver`: Re-resolves PostHog's upstream domains every five minutes so nginx picks up DNS changes without a reload. Use a DNS resolver available from your server if it cannot reach the resolvers shown above.
+-   `set`: Stores each upstream hostname in a variable. nginx only re-resolves names used through variables in `proxy_pass`.
+-   `proxy_pass`: The upstream URL nginx forwards requests to. Omitting a URI preserves the complete request path.
+-   `proxy_set_header Host`: Sets the Host header sent to PostHog. Without this, PostHog receives your domain and can't route the request, causing 401 errors.
+-   `map` and `proxy_set_header Authorization`: Forward the `Authorization` header only when its value starts with `Bearer phc_`, `Bearer phs_` or `Bearer phx_`. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`. Keys created before these prefixes need their exact `Bearer <key>` value allowed too. nginx does not send a header whose value is empty, so other credentials never reach PostHog. The asset locations always clear the header, because asset requests don't need it.
+-   `proxy_set_header Cookie`: Clears the browser's cookies before the request goes to PostHog.
+-   `proxy_set_header X-Forwarded-For`: Adds the client's IP address to the `X-Forwarded-For` header. Without this, PostHog can see your server's IP address instead of the user's, and geolocate users to your server's location.
+-   `proxy_ssl_server_name on`: Enables Server Name Indication (SNI) for the upstream SSL connection. Required because PostHog uses virtual hosting.
+-   `proxy_ssl_name`: The hostname to use for SNI. Must match the upstream domain.
+-   `proxy_ssl_verify on`: Verifies that the upstream certificate is valid for the hostname in `proxy_ssl_name`.
+-   `proxy_ssl_trusted_certificate`: Points nginx to the operating system's trusted certificate authorities. Change this path if your distribution stores its CA bundle elsewhere.
+
+Enable the site by creating a symlink:
+
+```bash
+sudo ln -s /etc/nginx/sites-available/yourpath-proxy /etc/nginx/sites-enabled/
+```
+
+See [nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) for more configuration options.
+
+## Test and reload nginx
+
+Test your configuration for syntax errors:
+
+```bash
+sudo nginx -t
+```
+
+If the test passes, reload nginx to apply the configuration:
+
+```bash
+sudo nginx -s reload
+```
+
+## Add SSL/TLS
+
+Recommended
+
+Use [Certbot](https://certbot.eff.org/) to add free SSL certificates from Let's Encrypt:
+
+```bash
+sudo apt install certbot python3-certbot-nginx
+sudo certbot --nginx -d e.yourdomain.com
+```
+
+Certbot automatically updates your nginx configuration to redirect HTTP to HTTPS and manages certificate renewal.
+
+## Update your PostHog SDK
+
+In your application code, update your PostHog initialization to use your proxy subdomain:
+
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'https://e.yourdomain.com',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+Replace `e.yourdomain.com` with your actual subdomain.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Test the proxy directly with curl:
 
     ```bash
-    sudo apt update && sudo apt install nginx
+    curl -I https://e.yourdomain.com/flags?v=2
     ```
 
-2.  2
+    You should see a `200 OK` response.
 
-    ## Configure nginx
+2.  Open your browser's developer tools and go to the **Network** tab
 
-    Create a new configuration file at `/etc/nginx/sites-available/yourpath-proxy`:
+3.  Trigger an event in your app
 
-    ```nginx
+4.  Look for requests to your subdomain (e.g., `e.yourdomain.com`)
+
+5.  Verify the response status is `200 OK`
+
+6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
+
+If you see errors, check [troubleshooting](#troubleshooting) below.
+
+## Option 2: Docker
+
+This option runs nginx in a container with environment variables for the PostHog region.
+
+## Create a Dockerfile
+
+Create a `Dockerfile`:
+
+```dockerfile
+FROM nginx:alpine
+
+COPY nginx.conf /etc/nginx/nginx.conf.template
+
+CMD ["sh", "-c", "envsubst '\\$POSTHOG_CLOUD_REGION' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf && nginx -g 'daemon off;'"]
+```
+
+The `envsubst` command replaces the `${POSTHOG_CLOUD_REGION}` variable in your config with the actual value at runtime. This lets you use the same image for both US and EU regions.
+
+## Create the nginx config
+
+Create a file named `nginx.conf`:
+
+```nginx
+worker_processes auto;
+events { worker_connections 1024; }
+http {
+    sendfile on;
+
     # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
     # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
     map $http_authorization $posthog_authorization {
         "~^Bearer ph[csx]_" $http_authorization;
         default     "";
     }
-    
+
     server {
-        listen 80;
-        listen [::]:80;
-        server_name e.yourdomain.com;
-    
+        listen 8080;
+        server_name _;
+
         # Allow large event batches and session recordings. The nginx default is 1MB.
         client_max_body_size 64m;
-    
+
         resolver 8.8.8.8 8.8.4.4 valid=300s;
         resolver_timeout 5s;
-    
-        set $posthog_api_host us.i.posthog.com;
-        set $posthog_assets_host us-assets.i.posthog.com;
-    
+
+        set $posthog_api_host "${POSTHOG_CLOUD_REGION}.i.posthog.com";
+        set $posthog_assets_host "${POSTHOG_CLOUD_REGION}-assets.i.posthog.com";
+
         location /static/ {
             proxy_pass https://$posthog_assets_host;
             proxy_set_header Host $posthog_assets_host;
@@ -116,8 +297,11 @@ Both options accomplish the same goal. Choose based on your infrastructure:
             proxy_ssl_name $posthog_assets_host;
             proxy_ssl_verify on;
             proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+            proxy_hide_header 'Access-Control-Allow-Origin';
+            add_header 'Access-Control-Allow-Origin' '*' always;
         }
-    
+
         location /array/ {
             proxy_pass https://$posthog_assets_host;
             proxy_set_header Host $posthog_assets_host;
@@ -127,293 +311,94 @@ Both options accomplish the same goal. Choose based on your infrastructure:
             proxy_ssl_name $posthog_assets_host;
             proxy_ssl_verify on;
             proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+            proxy_hide_header 'Access-Control-Allow-Origin';
+            add_header 'Access-Control-Allow-Origin' '*' always;
         }
-    
+
         location / {
             proxy_pass https://$posthog_api_host;
             proxy_set_header Host $posthog_api_host;
             proxy_set_header Cookie "";
             proxy_set_header Authorization $posthog_authorization;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_ssl_server_name on;
             proxy_ssl_name $posthog_api_host;
             proxy_ssl_verify on;
             proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+
+            proxy_hide_header 'Access-Control-Allow-Origin';
+            add_header 'Access-Control-Allow-Origin' '*' always;
         }
     }
-    ```
+}
+```
 
-    Replace `e.yourdomain.com` with your subdomain. Replace `us` with `eu` for EU region.
+The `map` block forwards PostHog keys (`Bearer phc_`, `phs_` or `phx_`) and strips any other `Authorization` value, as in option 1. The `resolver` directive and hostname variables make nginx refresh the upstream IP addresses every five minutes. The trusted certificate bundle included in the Alpine image lets nginx verify PostHog's upstream certificates.
 
-    Here's what each directive does:
+## Build and run the container
 
-    -   `resolver`: Re-resolves PostHog's upstream domains every five minutes so nginx picks up DNS changes without a reload. Use a DNS resolver available from your server if it cannot reach the resolvers shown above.
-    -   `set`: Stores each upstream hostname in a variable. nginx only re-resolves names used through variables in `proxy_pass`.
-    -   `proxy_pass`: The upstream URL nginx forwards requests to. Omitting a URI preserves the complete request path.
-    -   `proxy_set_header Host`: Sets the Host header sent to PostHog. Without this, PostHog receives your domain and can't route the request, causing 401 errors.
-    -   `map` and `proxy_set_header Authorization`: Forward the `Authorization` header only when its value starts with `Bearer phc_`, `Bearer phs_` or `Bearer phx_`. Capture v1 SDKs send the project token as `Authorization: Bearer <token>`. Keys created before these prefixes need their exact `Bearer <key>` value allowed too. nginx does not send a header whose value is empty, so other credentials never reach PostHog. The asset locations always clear the header, because asset requests don't need it.
-    -   `proxy_set_header Cookie`: Clears the browser's cookies before the request goes to PostHog.
-    -   `proxy_ssl_server_name on`: Enables Server Name Indication (SNI) for the upstream SSL connection. Required because PostHog uses virtual hosting.
-    -   `proxy_ssl_name`: The hostname to use for SNI. Must match the upstream domain.
-    -   `proxy_ssl_verify on`: Verifies that the upstream certificate is valid for the hostname in `proxy_ssl_name`.
-    -   `proxy_ssl_trusted_certificate`: Points nginx to the operating system's trusted certificate authorities. Change this path if your distribution stores its CA bundle elsewhere.
+Build the Docker image:
 
-    Enable the site by creating a symlink:
+```bash
+docker build -t posthog-nginx .
+```
 
-    ```bash
-    sudo ln -s /etc/nginx/sites-available/yourpath-proxy /etc/nginx/sites-enabled/
-    ```
+Run the container:
 
-    See [nginx proxy documentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) for more configuration options.
+```bash
+docker run --rm -p 8080:8080 -e POSTHOG_CLOUD_REGION=us posthog-nginx
+```
 
-3.  3
+Replace `us` with `eu` for EU region.
 
-    ## Test and reload nginx
+## Update your PostHog SDK
 
-    Test your configuration for syntax errors:
+In your application code, update your PostHog initialization:
 
-    ```bash
-    sudo nginx -t
-    ```
+### US
 
-    If the test passes, reload nginx to apply the configuration:
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'http://localhost:8080',
+  ui_host: 'https://us.posthog.com'
+})
+```
 
-    ```bash
-    sudo nginx -s reload
-    ```
+### EU
 
-4.  4
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'http://localhost:8080',
+  ui_host: 'https://eu.posthog.com'
+})
+```
 
-    ## Add SSL/TLS
+Replace `localhost:8080` with your actual host and port in production.
 
-    Recommended
+## Verify your setup
 
-    Use [Certbot](https://certbot.eff.org/) to add free SSL certificates from Let's Encrypt:
+Checkpoint
 
-    ```bash
-    sudo apt install certbot python3-certbot-nginx
-    sudo certbot --nginx -d e.yourdomain.com
-    ```
+Confirm events are flowing through your proxy:
 
-    Certbot automatically updates your nginx configuration to redirect HTTP to HTTPS and manages certificate renewal.
-
-5.  5
-
-    ## Update your PostHog SDK
-
-    In your application code, update your PostHog initialization to use your proxy subdomain:
-
-    ### US
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
-
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'https://e.yourdomain.com',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-    Replace `e.yourdomain.com` with your actual subdomain.
-
-6.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Test the proxy directly with curl:
-
-        ```bash
-        curl -I https://e.yourdomain.com/flags?v=2
-        ```
-
-        You should see a `200 OK` response.
-
-    2.  Open your browser's developer tools and go to the **Network** tab
-
-    3.  Trigger an event in your app
-
-    4.  Look for requests to your subdomain (e.g., `e.yourdomain.com`)
-
-    5.  Verify the response status is `200 OK`
-
-    6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
-
-## Option 2: Docker
-
-This option runs nginx in a container with environment variables for the PostHog region.
-
-1.  1
-
-    ## Create a Dockerfile
-
-    Create a `Dockerfile`:
-
-    ```dockerfile
-    FROM nginx:alpine
-    
-    COPY nginx.conf /etc/nginx/nginx.conf.template
-    
-    CMD ["sh", "-c", "envsubst '\\$POSTHOG_CLOUD_REGION' < /etc/nginx/nginx.conf.template > /etc/nginx/nginx.conf && nginx -g 'daemon off;'"]
-    ```
-
-    The `envsubst` command replaces the `${POSTHOG_CLOUD_REGION}` variable in your config with the actual value at runtime. This lets you use the same image for both US and EU regions.
-
-2.  2
-
-    ## Create the nginx config
-
-    Create a file named `nginx.conf`:
-
-    ```nginx
-    worker_processes auto;
-    events { worker_connections 1024; }
-    http {
-        sendfile on;
-    
-        # Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        # To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        map $http_authorization $posthog_authorization {
-            "~^Bearer ph[csx]_" $http_authorization;
-            default     "";
-        }
-    
-        server {
-            listen 8080;
-            server_name _;
-    
-            # Allow large event batches and session recordings. The nginx default is 1MB.
-            client_max_body_size 64m;
-    
-            resolver 8.8.8.8 8.8.4.4 valid=300s;
-            resolver_timeout 5s;
-    
-            set $posthog_api_host "${POSTHOG_CLOUD_REGION}.i.posthog.com";
-            set $posthog_assets_host "${POSTHOG_CLOUD_REGION}-assets.i.posthog.com";
-    
-            location /static/ {
-                proxy_pass https://$posthog_assets_host;
-                proxy_set_header Host $posthog_assets_host;
-                proxy_set_header Cookie "";
-                proxy_set_header Authorization "";
-                proxy_ssl_server_name on;
-                proxy_ssl_name $posthog_assets_host;
-                proxy_ssl_verify on;
-                proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-    
-                proxy_hide_header 'Access-Control-Allow-Origin';
-                add_header 'Access-Control-Allow-Origin' '*' always;
-            }
-    
-            location /array/ {
-                proxy_pass https://$posthog_assets_host;
-                proxy_set_header Host $posthog_assets_host;
-                proxy_set_header Cookie "";
-                proxy_set_header Authorization "";
-                proxy_ssl_server_name on;
-                proxy_ssl_name $posthog_assets_host;
-                proxy_ssl_verify on;
-                proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-    
-                proxy_hide_header 'Access-Control-Allow-Origin';
-                add_header 'Access-Control-Allow-Origin' '*' always;
-            }
-    
-            location / {
-                proxy_pass https://$posthog_api_host;
-                proxy_set_header Host $posthog_api_host;
-                proxy_set_header Cookie "";
-                proxy_set_header Authorization $posthog_authorization;
-                proxy_ssl_server_name on;
-                proxy_ssl_name $posthog_api_host;
-                proxy_ssl_verify on;
-                proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
-    
-                proxy_hide_header 'Access-Control-Allow-Origin';
-                add_header 'Access-Control-Allow-Origin' '*' always;
-            }
-        }
-    }
-    ```
-
-    The `map` block forwards PostHog keys (`Bearer phc_`, `phs_` or `phx_`) and strips any other `Authorization` value, as in option 1. The `resolver` directive and hostname variables make nginx refresh the upstream IP addresses every five minutes. The trusted certificate bundle included in the Alpine image lets nginx verify PostHog's upstream certificates.
-
-3.  3
-
-    ## Build and run the container
-
-    Build the Docker image:
+1.  Test the proxy directly:
 
     ```bash
-    docker build -t posthog-nginx .
+    curl -I http://localhost:8080/flags?v=2
     ```
 
-    Run the container:
+2.  Open your browser's developer tools and go to the **Network** tab
 
-    ```bash
-    docker run --rm -p 8080:8080 -e POSTHOG_CLOUD_REGION=us posthog-nginx
-    ```
+3.  Trigger an event in your app
 
-    Replace `us` with `eu` for EU region.
+4.  Look for requests to your proxy host
 
-4.  4
+5.  Verify the response status is `200 OK`
 
-    ## Update your PostHog SDK
+6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    In your application code, update your PostHog initialization:
-
-    ### US
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'http://localhost:8080',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
-
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'http://localhost:8080',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-    Replace `localhost:8080` with your actual host and port in production.
-
-5.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Test the proxy directly:
-
-        ```bash
-        curl -I http://localhost:8080/flags?v=2
-        ```
-
-    2.  Open your browser's developer tools and go to the **Network** tab
-
-    3.  Trigger an event in your app
-
-    4.  Look for requests to your proxy host
-
-    5.  Verify the response status is `200 OK`
-
-    6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Troubleshooting
 

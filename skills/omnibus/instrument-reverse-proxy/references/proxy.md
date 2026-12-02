@@ -41,83 +41,75 @@ This option is free for all PostHog Cloud users. You just need access to your do
 
 If you're onboarding a web-based product like Web Analytics, Surveys, or AI Observability, you'll be guided through managed proxy setup as part of the onboarding flow. The steps below are for setting it up manually from the organization settings.
 
-1.  1
+## Create your proxy
 
-    ## Create your proxy
+1.  Go to [organization proxy settings](https://app.posthog.com/settings/organization-proxy)
+2.  Click **new managed proxy**
+3.  Enter a subdomain you control. For example, if your app runs on `myapp.com`, use `yoursubdomain.myapp.com`
 
-    1.  Go to [organization proxy settings](https://app.posthog.com/settings/organization-proxy)
-    2.  Click **new managed proxy**
-    3.  Enter a subdomain you control. For example, if your app runs on `myapp.com`, use `yoursubdomain.myapp.com`
+**Before you start**
 
-    **Before you start**
+Choose a neutral subdomain that doesn't include words like `analytics`, `tracking`, `telemetry`, `posthog`, or `ph`. Ad blockers target these terms. If ad blockers block your domain, the proxy won't achieve its intended effect.
 
-    Choose a neutral subdomain that doesn't include words like `analytics`, `tracking`, `telemetry`, `posthog`, or `ph`. Ad blockers target these terms. If ad blockers block your domain, the proxy won't achieve its intended effect.
+## Create a DNS record
 
-2.  2
+Go to your DNS provider and create a new **CNAME record**:
 
-    ## Create a DNS record
+1.  Set the **Name** to your chosen subdomain (just the subdomain part, like `yoursubdomain`)
+2.  Set the **Target** to the proxy domain PostHog generated in the previous step. You'll see it in your proxy settings, it looks like `4854cf84789d8596ad01.proxy-us.posthog.com`
+3.  Save the record
 
-    Go to your DNS provider and create a new **CNAME record**:
+**Disable DNS provider proxy features**
 
-    1.  Set the **Name** to your chosen subdomain (just the subdomain part, like `yoursubdomain`)
-    2.  Set the **Target** to the proxy domain PostHog generated in the previous step. You'll see it in your proxy settings, it looks like `4854cf84789d8596ad01.proxy-us.posthog.com`
-    3.  Save the record
+If you're using a DNS provider like Cloudflare that offers proxy options (orange cloud), make sure the proxy is **disabled** (gray cloud) for this CNAME record. Enabling the proxy at your DNS provider may interfere with PostHog's managed reverse proxy functionality and SSL certificate provisioning.
 
-    **Disable DNS provider proxy features**
+## Wait for propagation and provisioning
 
-    If you're using a DNS provider like Cloudflare that offers proxy options (orange cloud), make sure the proxy is **disabled** (gray cloud) for this CNAME record. Enabling the proxy at your DNS provider may interfere with PostHog's managed reverse proxy functionality and SSL certificate provisioning.
+Your proxy status will change from **waiting** → **issuing** → **live**. This typically takes 2-5 minutes for a new record, but can take up to 30 minutes if DNS propagation is slow. (Propagation can take a few hours if you're making changes to an existing CNAME.)
 
-3.  3
+PostHog will automatically detect your DNS record and provision an SSL certificate. No further action needed.
 
-    ## Wait for propagation and provisioning
+> **Note:** If your proxy stays in **issuing** for more than 30 minutes, see [troubleshooting](#troubleshooting).
 
-    Your proxy status will change from **waiting** → **issuing** → **live**. This typically takes 2-5 minutes for a new record, but can take up to 30 minutes if DNS propagation is slow. (Propagation can take a few hours if you're making changes to an existing CNAME.)
+## Update your PostHog SDK
 
-    PostHog will automatically detect your DNS record and provision an SSL certificate. No further action needed.
+Update your PostHog initialization to use your new subdomain:
 
-    > **Note:** If your proxy stays in **issuing** for more than 30 minutes, see [troubleshooting](#troubleshooting).
+### US
 
-4.  4
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://yoursubdomain.myapp.com",
+  ui_host: "https://us.posthog.com",
+});
+```
 
-    ## Update your PostHog SDK
+### EU
 
-    Update your PostHog initialization to use your new subdomain:
+```javascript
+posthog.init("<ph_project_token>", {
+  api_host: "https://yoursubdomain.myapp.com",
+  ui_host: "https://eu.posthog.com",
+});
+```
 
-    ### US
+Replace `yoursubdomain.myapp.com` with your actual subdomain, and provide your **project token**.
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://yoursubdomain.myapp.com",
-      ui_host: "https://us.posthog.com",
-    });
-    ```
+Always set both `api_host` (your proxy) and `ui_host` (PostHog's actual domain) so features like the toolbar work correctly.
 
-    ### EU
+## Verify your setup
 
-    ```javascript
-    posthog.init("<ph_project_token>", {
-      api_host: "https://yoursubdomain.myapp.com",
-      ui_host: "https://eu.posthog.com",
-    });
-    ```
+Checkpoint
 
-    Replace `yoursubdomain.myapp.com` with your actual subdomain, and provide your **project token**.
+Confirm events are flowing through your proxy:
 
-    Always set both `api_host` (your proxy) and `ui_host` (PostHog's actual domain) so features like the toolbar work correctly.
+1.  Open your browser's developer tools and go to the **Network** tab
+2.  Trigger an event in your app, like a page view
+3.  Look for a request to your proxy subdomain (e.g., `yoursubdomain.myapp.com`)
+4.  Verify the response is `200 OK`
+5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-5.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Open your browser's developer tools and go to the **Network** tab
-    2.  Trigger an event in your app, like a page view
-    3.  Look for a request to your proxy subdomain (e.g., `yoursubdomain.myapp.com`)
-    4.  Verify the response is `200 OK`
-    5.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors or events aren't appearing, see [troubleshooting](#troubleshooting).
+If you see errors or events aren't appearing, see [troubleshooting](#troubleshooting).
 
 ## Troubleshooting
 

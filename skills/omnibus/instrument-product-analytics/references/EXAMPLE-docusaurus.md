@@ -17,7 +17,7 @@ A minimal [Docusaurus](https://docusaurus.io) 3 site that uses the [`posthog-doc
 - **Session replay**: recordings start with the plugin's posthog-js snippet
 - **Feature flags**: `isFeatureEnabled()` gates a tip in the demo page
 - **Error tracking**: `captureException()` from a try/catch
-- **User identification**: a demo sign-in that calls `identify()`, and a sign-out that calls `reset()`
+- **User identification**: a demo sign-in that persists session state, calls `identify()` on sign-in and reload, and captures `user_logged_out` before `reset()` on sign-out
 
 ## Getting started
 
@@ -31,16 +31,16 @@ npm install
 
 ### 2. Configure environment variables
 
-Copy `.env.example` to `.env`:
+Copy `.env.example` to `.env` and fill in your PostHog project token:
 
 ```bash
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 Get your project token from your [PostHog project settings](https://app.posthog.com/project/settings). Use `https://eu.i.posthog.com` as the host for an EU Cloud project.
 
-If the token is missing, the site still builds and runs. `docusaurus.config.ts` leaves the plugin out and logs a warning outside production.
+If the token is missing, the site still builds and runs. `docusaurus.config.ts` skips registering the plugin, logs a warning outside production during the Node build, and loads `src/posthog-client.ts` in development so the browser console logs a missing-token error.
 
 ### 3. Run the site
 
@@ -53,13 +53,14 @@ pnpm build && pnpm serve
 
 ```
 .
-├── docusaurus.config.ts    # Registers posthog-docusaurus with the token and host from env
+├── docusaurus.config.ts    # Registers posthog-docusaurus when POSTHOG_PROJECT_TOKEN is set
 ├── sidebars.ts
 ├── docs/
 │   └── intro.md
 └── src/
     ├── pages/
-    │   └── burrito.tsx     # Demo page: identify, custom event, feature flag, error capture
+    │   └── burrito.tsx     # Demo page with identify, session restore, custom event, feature flag, error capture
+    ├── posthog-client.ts   # Logs browser console.error in dev when POSTHOG_PROJECT_TOKEN is missing
     └── posthog.d.ts        # Types for window.posthog
 ```
 
@@ -68,34 +69,45 @@ pnpm build && pnpm serve
 ### Plugin setup (docusaurus.config.ts)
 
 ```typescript
-[
-  "posthog-docusaurus",
-  {
-    apiKey: token,
-    appUrl: host,
-    enableInDevelopment: true,
-    defaults: "2026-08-30",
-    capture_pageview: false,
-  },
+const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
+const host = process.env.POSTHOG_HOST || "https://us.i.posthog.com"
+
+plugins: [
+  ...(token
+    ? [
+        [
+          "posthog-docusaurus",
+          {
+            apiKey: token,
+            appUrl: host,
+            enableInDevelopment: true,
+            defaults: "2026-08-30",
+            capture_pageview: false,
+          },
+        ],
+      ]
+    : []),
 ]
 ```
 
 The plugin injects the posthog-js snippet into the page head and exposes the client as `window.posthog`. Any option besides `apiKey`, `appUrl` and `enableInDevelopment` is passed through to `posthog.init()`, so `defaults` goes there. Options go through `JSON.stringify()`, so functions such as `before_send` are not supported. The plugin captures its own `$pageview` on every route change, including the first page load, so `capture_pageview: false` stops the SDK from sending a second one.
 
-The plugin throws when `apiKey` is empty, which is why the config only registers it when a token is set. It only loads PostHog in production builds unless `enableInDevelopment` is `true`. The token is read at build time and ends up in the generated HTML, which is expected for a project token.
+The plugin throws when `apiKey` is empty, which is why the config only registers it when a token is set instead of passing a placeholder value. It only loads PostHog in production builds unless `enableInDevelopment` is `true`. The token is read at build time and ends up in the generated HTML, which is expected for a project token.
 
 ### Identify, capture and reset (src/pages/burrito.tsx)
 
 ```typescript
-window.posthog?.identify(username, { username })
-window.posthog?.capture("user_logged_in")
+window.posthog?.identify(getUserId(trimmed), { username: trimmed })
+window.posthog?.capture("user_logged_in", { login_method: "username" })
 
-window.posthog?.capture("burrito_considered", { total_considerations: n })
+window.posthog?.capture("burrito_considered", { total_considerations: nextCount })
 
-window.posthog?.reset() // on sign-out
+// On sign-out from an authenticated session, capture before reset()
+window.posthog?.capture("user_logged_out")
+window.posthog?.reset()
 ```
 
-Identify once when the user signs in, with your own stable user id (a primary key or UUID, never an email), and call `reset()` on sign-out.
+Identify with your own stable user id (a primary key or UUID, never a username or email) on sign-in and when restoring a saved session on reload. Keep PII like `username` in `identify()` person properties rather than `capture()` event properties, and capture `user_logged_out` before calling `reset()` on sign-out.
 
 ### Feature flags and error capture
 
@@ -107,7 +119,7 @@ window.posthog?.captureException(err)
 
 ## Reverse proxy
 
-The site is static, so there is no server code to host a proxy. To keep events from being blocked, use PostHog's [managed reverse proxy](https://posthog.com/docs/advanced/proxy/managed-reverse-proxy.md), then set `POSTHOG_HOST` to your proxy domain.
+The site is static, so there is no server code to host a proxy. To keep events from being blocked, use PostHog's [managed reverse proxy](https://posthog.com/docs/advanced/proxy/managed-reverse-proxy), set `POSTHOG_HOST` to your proxy domain, and pass `ui_host` (`https://us.posthog.com` or `https://eu.posthog.com`) in the `posthog-docusaurus` plugin options so toolbar links keep pointing at PostHog.
 
 ## Learn more
 
@@ -120,7 +132,7 @@ The site is static, so there is no server code to host a proxy. To keep events f
 
 ```example
 # Get your PostHog project token from: https://app.posthog.com/project/settings
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 # Ingestion host: https://us.i.posthog.com or https://eu.i.posthog.com
 POSTHOG_HOST=https://us.i.posthog.com
 
@@ -151,10 +163,16 @@ import type * as Preset from "@docusaurus/preset-classic"
 
 dotenv.config({ quiet: true })
 
-const token = process.env.POSTHOG_PROJECT_TOKEN
+// Leave missing tokens unset rather than passing a default or placeholder key to posthog-docusaurus.
+const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
 const host = process.env.POSTHOG_HOST || "https://us.i.posthog.com"
 
-if (!token && process.env.NODE_ENV !== "production") {
+const globalWarnState = globalThis as typeof globalThis & {
+  __posthogMissingTokenWarned?: boolean
+}
+
+if (!token && process.env.NODE_ENV !== "production" && !globalWarnState.__posthogMissingTokenWarned) {
+  globalWarnState.__posthogMissingTokenWarned = true
   console.warn(
     "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
   )
@@ -165,6 +183,9 @@ const config: Config = {
   url: "https://example.com",
   baseUrl: "/",
   onBrokenLinks: "throw",
+
+  // In development builds without a token, load a client module so the browser console also surfaces the missing-token error.
+  clientModules: !token && process.env.NODE_ENV !== "production" ? ["./src/posthog-client.ts"] : [],
 
   presets: [
     [
@@ -177,7 +198,7 @@ const config: Config = {
   ],
 
   plugins: [
-    // The plugin throws without an apiKey, so only register it when a token is set
+    // posthog-docusaurus throws without an apiKey, so skip registering it instead of passing a placeholder token.
     ...(token
       ? [
           [
@@ -229,11 +250,11 @@ export default sidebars
 ## src/pages/burrito.tsx
 
 ```tsx
-import React, { useState } from "react"
+import React, { useEffect, useState } from "react"
 import Layout from "@theme/Layout"
 
-// Stands in for your auth system: each username gets a stable user id, the way a user
-// record's primary key would. Identify with that id, never with the username or email.
+// Stands in for your auth system, giving each username a stable UUID like a database primary key.
+// Identify with that id, never with the username or email.
 function getUserId(username: string): string {
   const key = `demo-user-id:${username}`
   const existing = window.localStorage.getItem(key)
@@ -249,27 +270,49 @@ export default function Burrito(): React.JSX.Element {
   const [considerations, setConsiderations] = useState(0)
   const [showTip, setShowTip] = useState(false)
 
+  useEffect(() => {
+    const stored = window.localStorage.getItem("currentUser")?.trim()
+    // Skip session restore and identify when no signed-in user is stored in localStorage.
+    if (!stored) return
+
+    setUser(stored)
+    window.posthog?.identify(getUserId(stored), { username: stored })
+  }, [])
+
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!username) return
+    const trimmed = username.trim()
+    // Reject blank usernames so we never call identify or capture login without a valid user identity.
+    if (!trimmed) return
 
-    window.posthog?.identify(getUserId(username), { username })
-    window.posthog?.capture("user_logged_in")
-    setUser(username)
+    window.localStorage.setItem("currentUser", trimmed)
+    window.posthog?.identify(getUserId(trimmed), { username: trimmed })
+    window.posthog?.capture("user_logged_in", { login_method: "username" })
+    setUser(trimmed)
     setUsername("")
   }
 
   const handleLogout = () => {
+    // Only capture logout and reset PostHog when signing out of an authenticated session.
+    if (!user) return
+
+    window.posthog?.capture("user_logged_out")
     window.posthog?.reset()
+    window.localStorage.removeItem("currentUser")
     setUser(null)
     setConsiderations(0)
+    setShowTip(false)
   }
 
   const handleConsider = () => {
+    if (!user) return
+
+    const nextCount = considerations + 1
+    // Send only non-PII event metadata in capture() properties.
     window.posthog?.capture("burrito_considered", {
-      total_considerations: considerations + 1,
+      total_considerations: nextCount,
     })
-    setConsiderations(considerations + 1)
+    setConsiderations(nextCount)
     setShowTip(window.posthog?.isFeatureEnabled("burrito-tip") === true)
   }
 
@@ -313,6 +356,20 @@ export default function Burrito(): React.JSX.Element {
         )}
       </main>
     </Layout>
+  )
+}
+
+```
+
+---
+
+## src/posthog-client.ts
+
+```ts
+// Log a browser console error in development when POSTHOG_PROJECT_TOKEN is missing and posthog-docusaurus was skipped.
+if (typeof window !== "undefined" && process.env.NODE_ENV === "development") {
+  console.error(
+    "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
   )
 }
 

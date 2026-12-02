@@ -8,6 +8,7 @@ description: >-
   OpenTelemetry tracing at PostHog and initial OTLP exporter setup.
 metadata:
   author: PostHog
+  audience: customer
 ---
 
 # Add PostHog distributed tracing

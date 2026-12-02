@@ -20,105 +20,93 @@ Canonical URL: https://posthog.com/docs/metrics/installation/python
 
 The [posthog-python](https://posthog.com/docs/libraries/python.md) SDK includes the `posthog.metrics` API, so you can record metrics with the same client you use for events and feature flags.
 
-1.  1
+## Install posthog-python
 
-    ## Install posthog-python
+Required
 
-    Required
+```bash
+pip install "posthog>=8,<9"
+```
 
-    ```bash
-    pip install "posthog>=8,<9"
-    ```
+Metrics requires `posthog` 7.23.0 or later, so upgrade if you're on an older release.
 
-    Metrics requires `posthog` 7.23.0 or later, so upgrade if you're on an older release.
+## Initialize the client
 
-2.  2
+Required
 
-    ## Initialize the client
+Set a service name so metrics from different systems stay easy to tell apart. It's attached to every series and used by the Metrics UI for filtering.
 
-    Required
+```python
+from posthog import Posthog
 
-    Set a service name so metrics from different systems stay easy to tell apart. It's attached to every series and used by the Metrics UI for filtering.
+posthog = Posthog(
+    "<ph_project_token>",
+    host="https://us.i.posthog.com",
+    metrics={"service_name": "billing-worker"},
+)
+```
 
-    ```python
-    from posthog import Posthog
-    
-    posthog = Posthog(
-        "<ph_project_token>",
-        host="https://us.i.posthog.com",
-        metrics={"service_name": "billing-worker"},
-    )
-    ```
+Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication).
 
-    Use your **project token** (the same one you use for capturing events), not a [personal API key](https://posthog.com/docs/api.md#authentication).
+## Record metrics
 
-3.  3
+Required
 
-    ## Record metrics
+Use the metric type that matches what you're measuring:
 
-    Required
+```python
+# Counters only go up: things you count
+posthog.metrics.count("invoices.processed", 1, attributes={"plan": "pro"})
 
-    Use the metric type that matches what you're measuring:
+# Gauges go up and down: current values
+posthog.metrics.gauge("queue.depth", 42)
 
-    ```python
-    # Counters only go up: things you count
-    posthog.metrics.count("invoices.processed", 1, attributes={"plan": "pro"})
-    
-    # Gauges go up and down: current values
-    posthog.metrics.gauge("queue.depth", 42)
-    
-    # Histograms record distributions: durations, sizes
-    posthog.metrics.histogram("job.duration", 187, unit="ms")
-    ```
+# Histograms record distributions: durations, sizes
+posthog.metrics.histogram("job.duration", 187, unit="ms")
+```
 
-    The client is thread-safe and pre-aggregates: samples fold into per-series aggregates in memory and flush as one OTLP data point per series every few seconds, so recording in hot paths is cheap. A burst of 10k `count()` calls costs one data point on the wire.
+The client is thread-safe and pre-aggregates: samples fold into per-series aggregates in memory and flush as one OTLP data point per series every few seconds, so recording in hot paths is cheap. A burst of 10k `count()` calls costs one data point on the wire.
 
-    Keep attribute values small and bounded: `route`, `status`, and `plan` are good attributes; user IDs, session IDs, and request IDs are not. Every unique combination creates a new series.
+Keep attribute values small and bounded: `route`, `status`, and `plan` are good attributes; user IDs, session IDs, and request IDs are not. Every unique combination creates a new series.
 
-4.  4
+## Instrument alongside existing metrics
 
-    ## Instrument alongside existing metrics
+Optional
 
-    Optional
+If your service already records metrics with Prometheus, StatsD, or another system, don't rip it out. Add the PostHog call next to the existing one, reusing the same metric name and attributes, so both systems chart the same series while you evaluate.
 
-    If your service already records metrics with Prometheus, StatsD, or another system, don't rip it out. Add the PostHog call next to the existing one, reusing the same metric name and attributes, so both systems chart the same series while you evaluate.
+## Flush before exit
 
-5.  5
+Required
 
-    ## Flush before exit
+For short-lived processes (cron jobs, CLIs, serverless functions), flush before exiting so the last aggregation window isn't lost:
 
-    Required
+```python
+posthog.metrics.flush()
+```
 
-    For short-lived processes (cron jobs, CLIs, serverless functions), flush before exiting so the last aggregation window isn't lost:
+## Test your setup
 
-    ```python
-    posthog.metrics.flush()
-    ```
+Recommended
 
-6.  6
+1.  Trigger the code path that records a metric
+2.  Open **Metrics** in the PostHog sidebar and pick your metric from the name picker
+3.  Data points should appear within a minute of sending
 
-    ## Test your setup
+[View your metrics in PostHog](https://app.posthog.com/metrics)
 
-    Recommended
+## Next steps
 
-    1.  Trigger the code path that records a metric
-    2.  Open **Metrics** in the PostHog sidebar and pick your metric from the name picker
-    3.  Data points should appear within a minute of sending
+Checkpoint
 
-    [View your metrics in PostHog](https://app.posthog.com/metrics)
+*What you can do with your metrics*
 
-8.  ## Next steps
+| Action | Description |
+| --- | --- |
+| **[Why you need metrics](https://posthog.com/docs/metrics/basics.md)** | What metrics show you that events and logs don't |
+| **[Getting started guide](https://posthog.com/docs/metrics/start-here.md)** | Pick the right metric type, add attributes carefully, and chart what matters |
+| **Group and filter** | Group by an attribute for one line per value, or filter with `key=value` chips |
+| **[How metrics works](https://posthog.com/docs/metrics/architecture.md)** | How metrics are ingested, stored, and queried |
+| **Query with SQL** | Every metric lands in the `posthog.metrics` table, queryable from the SQL tab |
 
-    Checkpoint
-
-    *What you can do with your metrics*
-
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need metrics](https://posthog.com/docs/metrics/basics.md)** | What metrics show you that events and logs don't |
-    | **[Getting started guide](https://posthog.com/docs/metrics/start-here.md)** | Pick the right metric type, add attributes carefully, and chart what matters |
-    | **Group and filter** | Group by an attribute for one line per value, or filter with `key=value` chips |
-    | **[How metrics works](https://posthog.com/docs/metrics/architecture.md)** | How metrics are ingested, stored, and queried |
-    | **Query with SQL** | Every metric lands in the `posthog.metrics` table, queryable from the SQL tab |
-
-    [Continue with the getting started guide](https://posthog.com/docs/metrics/start-here.md)
+[Continue with the getting started guide](https://posthog.com/docs/metrics/start-here.md)

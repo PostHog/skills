@@ -26,241 +26,227 @@ Run this command in your project directory to add PostHog to your iOS project. T
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install dependency
 
-    ## Install dependency
+Required
 
-    Required
+Install via Swift Package Manager. PostHog requires Xcode 26 or later, and iOS 15, macOS 12, tvOS 15, watchOS 10, or visionOS 1 or later.
 
-    Install via Swift Package Manager. PostHog requires Xcode 26 or later, and iOS 15, macOS 12, tvOS 15, watchOS 10, or visionOS 1 or later.
+Package.swift
 
-    Package.swift
+```swift
+dependencies: [
+  .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
+]
+```
 
-    ```swift
-    dependencies: [
-      .package(url: "https://github.com/PostHog/posthog-ios.git", from: "4.0.0")
-    ]
-    ```
+**Using CocoaPods?**
 
-    **Using CocoaPods?**
+Version 4 is only published to Swift Package Manager. Version 3 stays on CocoaPods (`pod "PostHog", "~> 3.0"`), but [CocoaPods trunk becomes read-only on December 2, 2026](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). After that, existing 3.x versions stay installable, but new releases only ship through Swift Package Manager. To switch, see the [iOS migration guide](https://posthog.com/docs/libraries/ios/migration.md).
 
-    Version 4 is only published to Swift Package Manager. Version 3 stays on CocoaPods (`pod "PostHog", "~> 3.0"`), but [CocoaPods trunk becomes read-only on December 2, 2026](https://blog.cocoapods.org/CocoaPods-Specs-Repo/). After that, existing 3.x versions stay installable, but new releases only ship through Swift Package Manager. To switch, see the [iOS migration guide](https://posthog.com/docs/libraries/ios/migration.md).
+## Configure PostHog
 
-2.  2
+Required
 
-    ## Configure PostHog
+Initialize PostHog in your AppDelegate:
 
-    Required
+AppDelegate.swift
 
-    Initialize PostHog in your AppDelegate:
+```swift
+import Foundation
+import PostHog
+import UIKit
 
-    AppDelegate.swift
+class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        let POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
+        let POSTHOG_HOST = "https://us.i.posthog.com"
 
-    ```swift
-    import Foundation
-    import PostHog
-    import UIKit
-    
-    class AppDelegate: NSObject, UIApplicationDelegate {
-        func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-            let POSTHOG_PROJECT_TOKEN = "<ph_project_token>"
-            let POSTHOG_HOST = "https://us.i.posthog.com"
-    
-            let config = PostHogConfig(projectToken: POSTHOG_PROJECT_TOKEN, host: POSTHOG_HOST)
-            PostHogSDK.shared.setup(config)
-    
-            return true
-        }
+        let config = PostHogConfig(projectToken: POSTHOG_PROJECT_TOKEN, host: POSTHOG_HOST)
+        PostHogSDK.shared.setup(config)
+
+        return true
     }
-    ```
+}
+```
 
-3.  3
+## Send events
 
-    ## Send events
+Recommended
 
-    Recommended
+Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
 
-    Once installed, PostHog will automatically start capturing events. You can also manually send events to test your integration:
+Swift
 
-    Swift
+```swift
+PostHogSDK.shared.capture("button_clicked", properties: ["button_name": "signup"])
+```
 
-    ```swift
-    PostHogSDK.shared.capture("button_clicked", properties: ["button_name": "signup"])
-    ```
+## Set up exception autocapture
 
-4.  4
+Recommended
 
-    ## Set up exception autocapture
+**Remote configuration**
 
-    Recommended
+Exception autocapture can also be managed remotely via the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture).
 
-    **Remote configuration**
+**Platform support**
 
-    Exception autocapture can also be managed remotely via the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture).
+Exception autocapture is available on **iOS, macOS, and tvOS** only. It is not available on watchOS or visionOS due to platform limitations.
 
-    **Platform support**
+You can still capture events manually on all platforms, including visionOS.
 
-    Exception autocapture is available on **iOS, macOS, and tvOS** only. It is not available on watchOS or visionOS due to platform limitations.
+You can autocapture exceptions by setting the `errorTrackingConfig.autoCapture` argument to `true` when initializing the PostHog SDK.
 
-    You can still capture events manually on all platforms, including visionOS.
+Swift
 
-    You can autocapture exceptions by setting the `errorTrackingConfig.autoCapture` argument to `true` when initializing the PostHog SDK.
+```swift
+import PostHog
 
-    Swift
+let config = PostHogConfig(
+    projectToken: "<ph_project_token>",
+    host: "https://us.i.posthog.com"
+)
+config.errorTrackingConfig.autoCapture = true
 
-    ```swift
-    import PostHog
-    
-    let config = PostHogConfig(
-        projectToken: "<ph_project_token>",
-        host: "https://us.i.posthog.com"
-    )
-    config.errorTrackingConfig.autoCapture = true
-    
-    PostHogSDK.shared.setup(config)
-    ```
+PostHogSDK.shared.setup(config)
+```
 
-    When enabled, this automatically captures `$exception` events for:
+When enabled, this automatically captures `$exception` events for:
 
-    -   **Mach exceptions** (e.g., `EXC_BAD_ACCESS`, `EXC_CRASH`)
-    -   **POSIX signals** (e.g., `SIGSEGV`, `SIGABRT`, `SIGBUS`)
-    -   **Uncaught NSExceptions**
+-   **Mach exceptions** (e.g., `EXC_BAD_ACCESS`, `EXC_CRASH`)
+-   **POSIX signals** (e.g., `SIGSEGV`, `SIGABRT`, `SIGBUS`)
+-   **Uncaught NSExceptions**
 
-    Crashes are persisted to disk and sent as `$exception` events with level "fatal" on the next app launch.
+Crashes are persisted to disk and sent as `$exception` events with level "fatal" on the next app launch.
 
-5.  5
+## Manually capture exceptions
 
-    ## Manually capture exceptions
+Optional
 
-    Optional
+### Swift Error handling
 
-    ### Swift Error handling
+You can manually capture exceptions using the `captureException` method:
 
-    You can manually capture exceptions using the `captureException` method:
+Swift
 
-    Swift
+```swift
+import PostHog
 
-    ```swift
-    import PostHog
-    
-    do {
-        try FileManager.default.removeItem(at: badFileUrl)
-    } catch {
-        PostHogSDK.shared.captureException(error)
-    }
-    ```
+do {
+    try FileManager.default.removeItem(at: badFileUrl)
+} catch {
+    PostHogSDK.shared.captureException(error)
+}
+```
 
-    ### Objective-C NSException handling
+### Objective-C NSException handling
 
-    For Objective-C code that uses NSException:
+For Objective-C code that uses NSException:
 
-    Objective-C
+Objective-C
 
-    ```objc
-    @import PostHog;
-    
-    @try {
-        [self riskyOperation];
-    } @catch (NSException *exception) {
-        [[PostHogSDK shared] captureExceptionWithNSException:exception properties:nil];
-    }
-    ```
+```objc
+@import PostHog;
 
-    ### Adding custom properties
+@try {
+    [self riskyOperation];
+} @catch (NSException *exception) {
+    [[PostHogSDK shared] captureExceptionWithNSException:exception properties:nil];
+}
+```
 
-    You can add custom properties to help with debugging, grouping, and analysis:
+### Adding custom properties
 
-    Swift
+You can add custom properties to help with debugging, grouping, and analysis:
 
-    ```swift
-    do {
-        try performNetworkRequest()
-    } catch {
-        PostHogSDK.shared.captureException(error, properties: [
-            "endpoint": "/api/users",
-            "retry_count": 3
-        ])
-    }
-    ```
+Swift
 
-    This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
+```swift
+do {
+    try performNetworkRequest()
+} catch {
+    PostHogSDK.shared.captureException(error, properties: [
+        "endpoint": "/api/users",
+        "retry_count": 3
+    ])
+}
+```
 
-6.  6
+This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
 
-    ## Configure in-app frames
+## Configure in-app frames
 
-    Optional
+Optional
 
-    By default, PostHog marks frames from your app's executable as "in-app" in stack traces, so you can focus on your code rather than system and third-party frameworks. Code linked statically into your app, such as most Swift packages, is part of the executable.
+By default, PostHog marks frames from your app's executable as "in-app" in stack traces, so you can focus on your code rather than system and third-party frameworks. Code linked statically into your app, such as most Swift packages, is part of the executable.
 
-    You can customize this behavior with `errorTrackingConfig`:
+You can customize this behavior with `errorTrackingConfig`:
 
-    Swift
+Swift
 
-    ```swift
-    import PostHog
-    
-    let config = PostHogConfig(
-        projectToken: "<ph_project_token>",
-        host: "https://us.i.posthog.com"
-    )
-    
-    // Mark your own dynamic frameworks as in-app.
-    // Append, so your app's own entries stay in the list.
-    config.errorTrackingConfig.inAppIncludes += [
-        "MySharedFramework",
-        "MyUtilityLib"
-    ]
-    
-    // Exclude specific packages from being marked as in-app
-    config.errorTrackingConfig.inAppExcludes = [
-        "Alamofire",
-        "SDWebImage"
-    ]
-    
-    // Whether frames from other frameworks are in-app.
-    config.errorTrackingConfig.inAppByDefault = false
-    
-    PostHogSDK.shared.setup(config)
-    ```
+```swift
+import PostHog
 
-    **Configuration options:**
+let config = PostHogConfig(
+    projectToken: "<ph_project_token>",
+    host: "https://us.i.posthog.com"
+)
 
-    | Option | Description |
-    | --- | --- |
-    | `inAppIncludes` | List of package/bundle identifiers to mark as in-app (takes precedence over excludes) |
-    | `inAppExcludes` | List of package/bundle identifiers to exclude from in-app |
-    | `inAppByDefault` | Whether frames from a framework no other rule matches are in-app. Default is `false` |
+// Mark your own dynamic frameworks as in-app.
+// Append, so your app's own entries stay in the list.
+config.errorTrackingConfig.inAppIncludes += [
+    "MySharedFramework",
+    "MyUtilityLib"
+]
 
-    **Default behavior:**
+// Exclude specific packages from being marked as in-app
+config.errorTrackingConfig.inAppExcludes = [
+    "Alamofire",
+    "SDWebImage"
+]
 
-    -   Your app's executable and any framework whose name starts with your app's executable name or bundle identifier are in-app
-    -   System frameworks (Foundation, UIKit, etc.) are not in-app
-    -   From SDK version 4.0, other frameworks are not in-app. If your app ships its own code in another dynamic framework, add its name to `inAppIncludes`
+// Whether frames from other frameworks are in-app.
+config.errorTrackingConfig.inAppByDefault = false
 
-7.  ## Verify error tracking
+PostHogSDK.shared.setup(config)
+```
 
-    Recommended
+**Configuration options:**
 
-    *Confirm events are being sent to PostHog*
+| Option | Description |
+| --- | --- |
+| `inAppIncludes` | List of package/bundle identifiers to mark as in-app (takes precedence over excludes) |
+| `inAppExcludes` | List of package/bundle identifiers to exclude from in-app |
+| `inAppByDefault` | Whether frames from a framework no other rule matches are in-app. Default is `false` |
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+**Default behavior:**
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+-   Your app's executable and any framework whose name starts with your app's executable name or bundle identifier are in-app
+-   System frameworks (Foundation, UIKit, etc.) are not in-app
+-   From SDK version 4.0, other frameworks are not in-app. If your app ships its own code in another dynamic framework, add its name to `inAppIncludes`
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+## Verify error tracking
 
-8.  7
+Recommended
 
-    ## Upload dSYMs
+*Confirm events are being sent to PostHog*
 
-    Required
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
 
-    Great, you're capturing exceptions! The next step is to upload dSYM files so PostHog can symbolicate your crash reports and generate accurate stack traces.
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
 
-    Let's continue to the next section.
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
 
-    [Upload dSYMs](https://posthog.com/docs/error-tracking/upload-source-maps/ios.md)
+## Upload dSYMs
+
+Required
+
+Great, you're capturing exceptions! The next step is to upload dSYM files so PostHog can symbolicate your crash reports and generate accurate stack traces.
+
+Let's continue to the next section.
+
+[Upload dSYMs](https://posthog.com/docs/error-tracking/upload-source-maps/ios.md)
 
 ## Limitations:
 

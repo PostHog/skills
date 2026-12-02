@@ -13,12 +13,12 @@ A small NestJS API ("burrito app") that shows how to integrate PostHog with `pos
 
 ## Features
 
-- **Client module**: a global `PostHogModule` and an injectable `PostHogService` own the single client for the process
+- **Client module**: a global `PostHogModule` and an injectable `PostHogService` own the single client for the process (or `null` when unconfigured)
 - **Graceful shutdown**: `onApplicationShutdown` flushes queued events when the app stops
-- **User identification**: `POST /login` identifies the user once with their own id
-- **Signed-out visitors**: a random id kept in a cookie for the visit, with the `process_person_profile: false` option
+- **User identification**: `POST /login` validates input and identifies the user with a stable UUID
+- **Signed-out visitors**: a per-visit cookie UUID with the `process_person_profile: false` option
 - **Event capture**: `POST /burrito` sends `burrito_considered`
-- **Feature flags**: `GET /dashboard` evaluates `new-dashboard-feature`
+- **Feature flags**: `GET /dashboard` evaluates `new-dashboard-feature` with safe fallback
 - **Error tracking**: `PostHogInterceptor` captures unhandled 5xx errors (`GET /profile` throws one)
 
 ## Getting started
@@ -37,7 +37,7 @@ pnpm install
 cp .env.example .env
 ```
 
-Set `POSTHOG_PROJECT_TOKEN` to your project token. Set `POSTHOG_HOST` to `https://eu.i.posthog.com` for an EU project. If the token is missing the app still boots, logs a warning outside production, and sends nothing.
+Set `POSTHOG_PROJECT_TOKEN` to your project token. Set `POSTHOG_HOST` to `https://eu.i.posthog.com` for an EU project. When the token is missing, `posthog.client` is `null`, a warning is logged once outside production, and the app still boots and handles requests cleanly.
 
 ### 3. Run the app
 
@@ -76,14 +76,20 @@ src/
 ```typescript
 @Injectable()
 export class PostHogService implements OnApplicationShutdown {
-  readonly client = new PostHog(token ?? '', {
-    host: process.env.POSTHOG_HOST || 'https://us.i.posthog.com',
-    enableExceptionAutocapture: true,
-    disabled: !token,
-  })
+  readonly client: PostHog | null
+
+  constructor() {
+    const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
+    this.client = token
+      ? new PostHog(token, {
+          host: process.env.POSTHOG_HOST || 'https://us.i.posthog.com',
+          enableExceptionAutocapture: true,
+        })
+      : null
+  }
 
   async onApplicationShutdown() {
-    await this.client.shutdown(3000)
+    await this.client?.shutdown(3000)
   }
 }
 ```
@@ -96,22 +102,26 @@ export class PostHogService implements OnApplicationShutdown {
 {
   provide: APP_INTERCEPTOR,
   inject: [PostHogService],
-  useFactory: (posthog: PostHogService) =>
-    new PostHogInterceptor(posthog.client, {
+  useFactory: (posthog: PostHogService): NestInterceptor => {
+    if (!posthog.client) {
+      return { intercept: (_ctx, next) => next.handle() }
+    }
+    return new PostHogInterceptor(posthog.client, {
       captureExceptions: true,
       getDistinctId: (request: VisitorRequest) => request.visitor?.user?.id,
-    }),
+    })
+  },
 }
 ```
 
-`getDistinctId` tells the interceptor who the signed-in user is, so its context and the exceptions it captures carry that user even when the client doesn't run posthog-js. It wins over the `X-POSTHOG-DISTINCT-ID` tracing header. Signed-out requests return `undefined` and get a personless id.
+`getDistinctId` tells the interceptor who the signed-in user is, so its context and the exceptions it captures carry that user even when the client does not run posthog-js. It wins over the `X-POSTHOG-DISTINCT-ID` tracing header. Signed-out requests return `undefined` and get a personless id.
 
 ### Identity belongs to the request
 
 ```typescript
-this.posthog.client.identify({ distinctId: user.id, properties: { username: user.username } })
+this.posthog.client?.identify({ distinctId: user.id, properties: { username: user.username } })
 
-this.posthog.client.capture({
+this.posthog.client?.capture({
   distinctId: req.visitor.distinctId,
   event: 'burrito_considered',
   options: req.visitor.options, // { process_person_profile: false } when signed out
@@ -121,8 +131,8 @@ this.posthog.client.capture({
 ### Feature flags
 
 ```typescript
-const flags = await this.posthog.client.evaluateFlags(req.visitor.distinctId)
-flags.isEnabled('new-dashboard-feature')
+const flags = await this.posthog.client?.evaluateFlags(req.visitor.distinctId)
+const newDashboard = flags?.isEnabled('new-dashboard-feature') ?? false
 ```
 
 ## Reverse proxy
@@ -140,7 +150,7 @@ This is a server-only app, so it does not need a reverse proxy. A proxy only hel
 
 ```example
 # PostHog configuration
-POSTHOG_PROJECT_TOKEN=phc_your_project_token_here
+POSTHOG_PROJECT_TOKEN=
 POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -171,13 +181,15 @@ export class AppController {
     }
   }
 
-  // User identification: identify once, on login, with the app's own user id.
+  // User identification: identify on login with the app's stable user UUID.
   @Post('login')
   @HttpCode(200)
   login(
     @Body() body: { username?: string },
     @Res({ passthrough: true }) res: Response,
   ) {
+    // Reject blank usernames before creating a session, identifying, or capturing
+    // so missing identity never falls back to a placeholder user.
     const username = body?.username?.trim()
     if (!username) {
       res.status(400)
@@ -187,9 +199,14 @@ export class AppController {
     const { user, sessionId } = this.auth.login(username)
     res.cookie('session', sessionId, { httpOnly: true, sameSite: 'lax' })
 
-    this.posthog.client.identify({
+    this.posthog.client?.identify({
       distinctId: user.id,
       properties: { username: user.username },
+    })
+    this.posthog.client?.capture({
+      distinctId: user.id,
+      event: 'user_logged_in',
+      properties: { login_method: 'username' },
     })
 
     return { user }
@@ -198,6 +215,12 @@ export class AppController {
   @Post('logout')
   @HttpCode(204)
   logout(@Req() req: VisitorRequest, @Res({ passthrough: true }) res: Response) {
+    if (req.visitor.user) {
+      this.posthog.client?.capture({
+        distinctId: req.visitor.user.id,
+        event: 'user_logged_out',
+      })
+    }
     this.auth.logout(req.cookies?.session)
     res.clearCookie('session')
   }
@@ -206,7 +229,7 @@ export class AppController {
   @Post('burrito')
   @HttpCode(200)
   burrito(@Req() req: VisitorRequest) {
-    this.posthog.client.capture({
+    this.posthog.client?.capture({
       distinctId: req.visitor.distinctId,
       event: 'burrito_considered',
       properties: { source: 'api' },
@@ -219,9 +242,15 @@ export class AppController {
   // Feature flag.
   @Get('dashboard')
   async dashboard(@Req() req: VisitorRequest) {
-    const flags = await this.posthog.client.evaluateFlags(req.visitor.distinctId)
+    let newDashboard = false
+    try {
+      const flags = await this.posthog.client?.evaluateFlags(req.visitor.distinctId)
+      newDashboard = flags?.isEnabled('new-dashboard-feature') ?? false
+    } catch (error) {
+      console.warn('Feature flag evaluation failed', error)
+    }
 
-    return { newDashboard: flags.isEnabled('new-dashboard-feature') }
+    return { newDashboard }
   }
 
   // Error tracking: the PostHog interceptor captures this unhandled error.
@@ -328,7 +357,7 @@ bootstrap()
 ## src/posthog/posthog.module.ts
 
 ```ts
-import { Global, Module } from '@nestjs/common'
+import { Global, Module, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
 import { APP_INTERCEPTOR } from '@nestjs/core'
 import { PostHogInterceptor } from 'posthog-node/nestjs'
 import { PostHogService } from './posthog.service.js'
@@ -340,15 +369,20 @@ import type { VisitorRequest } from '../visitor.middleware.js'
     PostHogService,
     {
       // Adds request metadata to events and captures unhandled 5xx errors. getDistinctId ties
-      // them to the signed-in user, even for clients that don't send posthog-js tracing headers.
+      // them to the signed-in user, even for clients that do not send posthog-js tracing headers.
       // Signed-out requests fall through to a personless id.
       provide: APP_INTERCEPTOR,
       inject: [PostHogService],
-      useFactory: (posthog: PostHogService) =>
-        new PostHogInterceptor(posthog.client, {
+      useFactory: (posthog: PostHogService): NestInterceptor => {
+        // Return a pass-through interceptor when PostHog is unconfigured so requests proceed cleanly.
+        if (!posthog.client) {
+          return { intercept: (_ctx: ExecutionContext, next: CallHandler) => next.handle() }
+        }
+        return new PostHogInterceptor(posthog.client, {
           captureExceptions: true,
           getDistinctId: (request: VisitorRequest) => request.visitor?.user?.id,
-        }),
+        })
+      },
     },
   ],
   exports: [PostHogService],
@@ -369,29 +403,33 @@ import { PostHog } from 'posthog-node'
 export class PostHogService implements OnApplicationShutdown {
   private readonly logger = new Logger(PostHogService.name)
 
-  // One client per process, shared by every request.
-  readonly client: PostHog
+  // One client per process, or null when no project token is configured.
+  readonly client: PostHog | null
 
   constructor() {
-    const token = process.env.POSTHOG_PROJECT_TOKEN
+    // Leave client null when POSTHOG_PROJECT_TOKEN is unset rather than passing
+    // an empty string with disabled set to true.
+    const token = process.env.POSTHOG_PROJECT_TOKEN?.trim()
 
-    if (!token && process.env.NODE_ENV !== 'production') {
-      this.logger.warn(
-        'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
-      )
+    if (!token) {
+      if (process.env.NODE_ENV !== 'production') {
+        this.logger.warn(
+          'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
+        )
+      }
+      this.client = null
+      return
     }
 
-    // Without a token the client is disabled: capture calls become no-ops.
-    this.client = new PostHog(token ?? '', {
+    this.client = new PostHog(token, {
       host: process.env.POSTHOG_HOST || 'https://us.i.posthog.com',
       enableExceptionAutocapture: true,
-      disabled: !token,
     })
   }
 
-  // Runs on SIGINT/SIGTERM because main.ts calls enableShutdownHooks().
+  // Runs on SIGINT/SIGTERM when main.ts calls enableShutdownHooks().
   async onApplicationShutdown(): Promise<void> {
-    await this.client.shutdown(3000)
+    await this.client?.shutdown(3000)
   }
 }
 
@@ -428,6 +466,8 @@ export class VisitorMiddleware implements NestMiddleware {
     if (user) {
       ;(req as VisitorRequest).visitor = { distinctId: user.id, user, options: {} }
     } else {
+      // Signed-out visitors get a per-visit cookie UUID with person profile
+      // creation disabled instead of sharing a literal anonymous string.
       let visitId: string | undefined = req.cookies?.visit_id
       if (!visitId) {
         visitId = randomUUID()

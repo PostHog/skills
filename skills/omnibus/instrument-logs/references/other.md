@@ -16,85 +16,77 @@ Canonical URL: https://posthog.com/docs/logs/installation/other
 
 PostHog Logs works with any OpenTelemetry-compatible client. Check the [OpenTelemetry documentation](https://opentelemetry.io/docs/) for your specific language or framework.
 
-1.  1
+## Install OpenTelemetry packages
 
-    ## Install OpenTelemetry packages
+Required
 
-    Required
+The key requirements are:
 
-    The key requirements are:
+-   Use OTLP (OpenTelemetry Protocol) for log export over HTTP
+-   Send logs to your Logs endpoint (see configuration step below)
+-   Include your project token in the Authorization header or as a `?token=` query parameter
 
-    -   Use OTLP (OpenTelemetry Protocol) for log export over HTTP
-    -   Send logs to your Logs endpoint (see configuration step below)
-    -   Include your project token in the Authorization header or as a `?token=` query parameter
+Find the OpenTelemetry SDK for your language in the [official registry](https://opentelemetry.io/ecosystem/registry/).
 
-    Find the OpenTelemetry SDK for your language in the [official registry](https://opentelemetry.io/ecosystem/registry/).
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
+You can find your project token in [Project Settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Configure the SDK
 
-    You can find your project token in [Project Settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Configure your OpenTelemetry SDK to send logs to PostHog.
 
-    ## Configure the SDK
+**Endpoint:**
 
-    Required
+```
+https://us.i.posthog.com/i/v1/logs
+```
 
-    Configure your OpenTelemetry SDK to send logs to PostHog.
+**Authentication:** Include your project token either as an `Authorization` header:
 
-    **Endpoint:**
+```
+Authorization: Bearer <ph_project_token>
+```
 
-    ```
-    https://us.i.posthog.com/i/v1/logs
-    ```
+Or as a query parameter on the endpoint:
 
-    **Authentication:** Include your project token either as an `Authorization` header:
+```
+https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>
+```
 
-    ```
-    Authorization: Bearer <ph_project_token>
-    ```
+## Test your setup
 
-    Or as a query parameter on the endpoint:
+Recommended
 
-    ```
-    https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>
-    ```
+Once everything is configured, test that logs are flowing into PostHog:
 
-4.  4
+1.  Send a test log from your application
+2.  Check the PostHog Logs interface for your log entries
+3.  Verify the logs appear in your project
 
-    ## Test your setup
+[View your logs in PostHog](https://app.posthog.com/logs)
 
-    Recommended
+## Next steps
 
-    Once everything is configured, test that logs are flowing into PostHog:
+Checkpoint
 
-    1.  Send a test log from your application
-    2.  Check the PostHog Logs interface for your log entries
-    3.  Verify the logs appear in your project
+*What you can do with your logs*
 
-    [View your logs in PostHog](https://app.posthog.com/logs)
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
 
-6.  ## Next steps
-
-    Checkpoint
-
-    *What you can do with your logs*
-
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
-
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

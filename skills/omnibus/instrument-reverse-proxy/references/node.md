@@ -58,291 +58,281 @@ For high-traffic production sites, consider a dedicated reverse proxy like [ngin
 
 ## Setup
 
-1.  1
+## Create the proxy module
 
-    ## Create the proxy module
+Create a file named `proxy.js`:
 
-    Create a file named `proxy.js`:
+### US
 
-    ### US
+```javascript
+const API_HOST = 'us.i.posthog.com'
+const ASSET_HOST = 'us-assets.i.posthog.com'
 
-    ```javascript
-    const API_HOST = 'us.i.posthog.com'
-    const ASSET_HOST = 'us-assets.i.posthog.com'
-    
-    const toHeaders = (headers) =>
-      Object.entries(headers).reduce((acc, [name, values]) => {
-        values?.forEach((value) => acc.append(name, value))
-        return acc
-      }, new Headers())
-    
-    const fromHeaders = (headers) =>
-      [...headers].reduce((acc, [name, value]) => {
-        if (acc[name]) {
-          acc[name] = [...acc[name], value]
-        } else {
-          acc[name] = [value]
-        }
-        return acc
-      }, {})
-    
-    export default function proxy({ prefix }) {
-      return (request, response, next) => {
-        if (!request.url?.startsWith(prefix)) {
-          next()
-          return
-        }
-    
-        const pathname = (request.url ?? '').slice(prefix.length)
-        const useAssetHost = pathname.startsWith('/static/') || pathname.startsWith('/array/')
-        const posthogHost = useAssetHost ? ASSET_HOST : API_HOST
-    
-        const headers = toHeaders(request.headersDistinct)
-        headers.set('host', posthogHost)
-    
-        if (request.headers.host) {
-          headers.set('X-Forwarded-Host', request.headers.host)
-        }
-        if (request.socket.remoteAddress) {
-          headers.set('X-Real-IP', request.socket.remoteAddress)
-          headers.set('X-Forwarded-For', request.socket.remoteAddress)
-        }
-    
-        headers.delete('cookie')
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
-          headers.delete('authorization')
-        }
-        headers.delete('connection')
-    
-        fetch(new URL(pathname, `https://${posthogHost}`), {
-          method: request.method ?? '',
-          headers,
-          ...(!['HEAD', 'GET'].includes(request.method ?? '')
-            ? { body: request, duplex: 'half' }
-            : {}),
-        })
-          .then(async (res) => {
-            const headers = new Headers(res.headers)
-            const body = await res.text()
-    
-            if (headers.has('content-encoding')) {
-              headers.delete('content-encoding')
-              headers.delete('content-length')
-            }
-    
-            response.writeHead(res.status, fromHeaders(headers))
-            response.end(body)
-          })
-          .catch((e) => {
-            next(new Error('Bad gateway', { cause: e }))
-          })
-      }
+const toHeaders = (headers) =>
+  Object.entries(headers).reduce((acc, [name, values]) => {
+    values?.forEach((value) => acc.append(name, value))
+    return acc
+  }, new Headers())
+
+const fromHeaders = (headers) =>
+  [...headers].reduce((acc, [name, value]) => {
+    if (acc[name]) {
+      acc[name] = [...acc[name], value]
+    } else {
+      acc[name] = [value]
     }
-    ```
+    return acc
+  }, {})
 
-    ### EU
-
-    ```javascript
-    const API_HOST = 'eu.i.posthog.com'
-    const ASSET_HOST = 'eu-assets.i.posthog.com'
-    
-    const toHeaders = (headers) =>
-      Object.entries(headers).reduce((acc, [name, values]) => {
-        values?.forEach((value) => acc.append(name, value))
-        return acc
-      }, new Headers())
-    
-    const fromHeaders = (headers) =>
-      [...headers].reduce((acc, [name, value]) => {
-        if (acc[name]) {
-          acc[name] = [...acc[name], value]
-        } else {
-          acc[name] = [value]
-        }
-        return acc
-      }, {})
-    
-    export default function proxy({ prefix }) {
-      return (request, response, next) => {
-        if (!request.url?.startsWith(prefix)) {
-          next()
-          return
-        }
-    
-        const pathname = (request.url ?? '').slice(prefix.length)
-        const useAssetHost = pathname.startsWith('/static/') || pathname.startsWith('/array/')
-        const posthogHost = useAssetHost ? ASSET_HOST : API_HOST
-    
-        const headers = toHeaders(request.headersDistinct)
-        headers.set('host', posthogHost)
-    
-        if (request.headers.host) {
-          headers.set('X-Forwarded-Host', request.headers.host)
-        }
-        if (request.socket.remoteAddress) {
-          headers.set('X-Real-IP', request.socket.remoteAddress)
-          headers.set('X-Forwarded-For', request.socket.remoteAddress)
-        }
-    
-        headers.delete('cookie')
-        // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
-        // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
-        if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
-          headers.delete('authorization')
-        }
-        headers.delete('connection')
-    
-        fetch(new URL(pathname, `https://${posthogHost}`), {
-          method: request.method ?? '',
-          headers,
-          ...(!['HEAD', 'GET'].includes(request.method ?? '')
-            ? { body: request, duplex: 'half' }
-            : {}),
-        })
-          .then(async (res) => {
-            const headers = new Headers(res.headers)
-            const body = await res.text()
-    
-            if (headers.has('content-encoding')) {
-              headers.delete('content-encoding')
-              headers.delete('content-length')
-            }
-    
-            response.writeHead(res.status, fromHeaders(headers))
-            response.end(body)
-          })
-          .catch((e) => {
-            next(new Error('Bad gateway', { cause: e }))
-          })
-      }
+export default function proxy({ prefix }) {
+  return (request, response, next) => {
+    if (!request.url?.startsWith(prefix)) {
+      next()
+      return
     }
-    ```
 
-    This module exports middleware that:
+    const pathname = (request.url ?? '').slice(prefix.length)
+    const useAssetHost = pathname.startsWith('/static/') || pathname.startsWith('/array/')
+    const posthogHost = useAssetHost ? ASSET_HOST : API_HOST
 
-    -   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
-    -   Sets the `host` header so PostHog can route the request correctly
-    -   Preserves the client's real IP address using `X-Forwarded-For` and `X-Real-IP` headers
-    -   Removes cookies, connection headers, and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the middleware forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
-    -   Handles compressed responses by removing encoding headers
+    const headers = toHeaders(request.headersDistinct)
+    headers.set('host', posthogHost)
 
-2.  2
+    if (request.headers.host) {
+      headers.set('X-Forwarded-Host', request.headers.host)
+    }
+    if (request.socket.remoteAddress) {
+      headers.set('X-Real-IP', request.socket.remoteAddress)
+      headers.set('X-Forwarded-For', request.socket.remoteAddress)
+    }
 
-    ## Create the server
+    headers.delete('cookie')
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
+      headers.delete('authorization')
+    }
+    headers.delete('connection')
 
-    Create a file named `server.js`:
+    fetch(new URL(pathname, `https://${posthogHost}`), {
+      method: request.method ?? '',
+      headers,
+      ...(!['HEAD', 'GET'].includes(request.method ?? '')
+        ? { body: request, duplex: 'half' }
+        : {}),
+    })
+      .then(async (res) => {
+        const headers = new Headers(res.headers)
+        const body = await res.text()
 
-    ```javascript
-    import http from 'node:http'
-    import cors from 'cors'
-    import proxy from './proxy.js'
-    
-    const corsMiddleware = cors({ origin: 'https://yourdomain.com' })
-    const posthogMiddleware = proxy({ prefix: '/yourpath' })
-    
-    const server = http.createServer((req, res) => {
-      corsMiddleware(req, res, (err) => {
-        if (err) {
-          res.writeHead(500)
-          res.end('CORS error')
-          return
+        if (headers.has('content-encoding')) {
+          headers.delete('content-encoding')
+          headers.delete('content-length')
         }
-    
-        posthogMiddleware(req, res, (err) => {
-          if (err) {
-            res.writeHead(502)
-            res.end('Proxy error')
-            return
-          }
-    
-          // Your other routes here
-          res.writeHead(200)
-          res.end('OK')
-        })
+
+        response.writeHead(res.status, fromHeaders(headers))
+        response.end(body)
       })
+      .catch((e) => {
+        next(new Error('Bad gateway', { cause: e }))
+      })
+  }
+}
+```
+
+### EU
+
+```javascript
+const API_HOST = 'eu.i.posthog.com'
+const ASSET_HOST = 'eu-assets.i.posthog.com'
+
+const toHeaders = (headers) =>
+  Object.entries(headers).reduce((acc, [name, values]) => {
+    values?.forEach((value) => acc.append(name, value))
+    return acc
+  }, new Headers())
+
+const fromHeaders = (headers) =>
+  [...headers].reduce((acc, [name, value]) => {
+    if (acc[name]) {
+      acc[name] = [...acc[name], value]
+    } else {
+      acc[name] = [value]
+    }
+    return acc
+  }, {})
+
+export default function proxy({ prefix }) {
+  return (request, response, next) => {
+    if (!request.url?.startsWith(prefix)) {
+      next()
+      return
+    }
+
+    const pathname = (request.url ?? '').slice(prefix.length)
+    const useAssetHost = pathname.startsWith('/static/') || pathname.startsWith('/array/')
+    const posthogHost = useAssetHost ? ASSET_HOST : API_HOST
+
+    const headers = toHeaders(request.headersDistinct)
+    headers.set('host', posthogHost)
+
+    if (request.headers.host) {
+      headers.set('X-Forwarded-Host', request.headers.host)
+    }
+    if (request.socket.remoteAddress) {
+      headers.set('X-Real-IP', request.socket.remoteAddress)
+      headers.set('X-Forwarded-For', request.socket.remoteAddress)
+    }
+
+    headers.delete('cookie')
+    // Forward PostHog keys (Bearer phc_, phs_ or phx_), which the SDKs need. Strip any other credentials.
+    // To allow an older key without one of these prefixes, also match its exact 'Bearer <key>' value.
+    if (!/^Bearer ph[csx]_/.test(headers.get('authorization') ?? '')) {
+      headers.delete('authorization')
+    }
+    headers.delete('connection')
+
+    fetch(new URL(pathname, `https://${posthogHost}`), {
+      method: request.method ?? '',
+      headers,
+      ...(!['HEAD', 'GET'].includes(request.method ?? '')
+        ? { body: request, duplex: 'half' }
+        : {}),
     })
-    
-    const PORT = process.env.PORT || 3000
-    server.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`)
+      .then(async (res) => {
+        const headers = new Headers(res.headers)
+        const body = await res.text()
+
+        if (headers.has('content-encoding')) {
+          headers.delete('content-encoding')
+          headers.delete('content-length')
+        }
+
+        response.writeHead(res.status, fromHeaders(headers))
+        response.end(body)
+      })
+      .catch((e) => {
+        next(new Error('Bad gateway', { cause: e }))
+      })
+  }
+}
+```
+
+This module exports middleware that:
+
+-   Routes `/static/*` and `/array/*` requests to PostHog's asset server and everything else to the main API
+-   Sets the `host` header so PostHog can route the request correctly
+-   Preserves the client's real IP address using `X-Forwarded-For` and `X-Real-IP` headers
+-   Removes cookies, connection headers, and any `Authorization` header that isn't a PostHog key (`Bearer phc_`, `phs_` or `phx_`). Capture v1 SDKs send the project token as `Authorization: Bearer <token>`, so the middleware forwards that header. Keys created before these prefixes need their exact `Bearer <key>` value allowed too.
+-   Handles compressed responses by removing encoding headers
+
+## Create the server
+
+Create a file named `server.js`:
+
+```javascript
+import http from 'node:http'
+import cors from 'cors'
+import proxy from './proxy.js'
+
+const corsMiddleware = cors({ origin: 'https://yourdomain.com' })
+const posthogMiddleware = proxy({ prefix: '/yourpath' })
+
+const server = http.createServer((req, res) => {
+  corsMiddleware(req, res, (err) => {
+    if (err) {
+      res.writeHead(500)
+      res.end('CORS error')
+      return
+    }
+
+    posthogMiddleware(req, res, (err) => {
+      if (err) {
+        res.writeHead(502)
+        res.end('Proxy error')
+        return
+      }
+
+      // Your other routes here
+      res.writeHead(200)
+      res.end('OK')
     })
-    ```
+  })
+})
 
-    Replace `https://yourdomain.com` with your domain for CORS configuration.
+const PORT = process.env.PORT || 3000
+server.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`)
+})
+```
 
-3.  3
+Replace `https://yourdomain.com` with your domain for CORS configuration.
 
-    ## Install dependencies
+## Install dependencies
 
-    Install the CORS package:
+Install the CORS package:
+
+```bash
+npm install cors
+```
+
+## Start the server
+
+Run your server:
+
+```bash
+node server.js
+```
+
+## Update your PostHog SDK
+
+In your application code, update your PostHog initialization:
+
+### US
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'http://localhost:3000/yourpath',
+  ui_host: 'https://us.posthog.com'
+})
+```
+
+### EU
+
+```javascript
+posthog.init('<ph_project_token>', {
+  api_host: 'http://localhost:3000/yourpath',
+  ui_host: 'https://eu.posthog.com'
+})
+```
+
+Replace `localhost:3000` with your actual server address in production.
+
+## Verify your setup
+
+Checkpoint
+
+Confirm events are flowing through your proxy:
+
+1.  Test the proxy directly:
 
     ```bash
-    npm install cors
+    curl -I http://localhost:3000/yourpath/flags?v=2
     ```
 
-4.  4
+    You should see a `200 OK` response.
 
-    ## Start the server
+2.  Open your browser's developer tools and go to the **Network** tab
 
-    Run your server:
+3.  Trigger an event in your app
 
-    ```bash
-    node server.js
-    ```
+4.  Look for requests to your proxy path
 
-5.  5
+5.  Verify the response status is `200 OK`
 
-    ## Update your PostHog SDK
+6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
 
-    In your application code, update your PostHog initialization:
-
-    ### US
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'http://localhost:3000/yourpath',
-      ui_host: 'https://us.posthog.com'
-    })
-    ```
-
-    ### EU
-
-    ```javascript
-    posthog.init('<ph_project_token>', {
-      api_host: 'http://localhost:3000/yourpath',
-      ui_host: 'https://eu.posthog.com'
-    })
-    ```
-
-    Replace `localhost:3000` with your actual server address in production.
-
-6.  ## Verify your setup
-
-    Checkpoint
-
-    Confirm events are flowing through your proxy:
-
-    1.  Test the proxy directly:
-
-        ```bash
-        curl -I http://localhost:3000/yourpath/flags?v=2
-        ```
-
-        You should see a `200 OK` response.
-
-    2.  Open your browser's developer tools and go to the **Network** tab
-
-    3.  Trigger an event in your app
-
-    4.  Look for requests to your proxy path
-
-    5.  Verify the response status is `200 OK`
-
-    6.  Check the [PostHog app](https://app.posthog.com) to confirm events appear
-
-    If you see errors, check [troubleshooting](#troubleshooting) below.
+If you see errors, check [troubleshooting](#troubleshooting) below.
 
 ## Production considerations
 

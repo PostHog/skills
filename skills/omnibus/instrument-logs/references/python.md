@@ -15,120 +15,110 @@ Canonical URL: https://posthog.com/docs/logs/installation/python
 - [Test your setup](#test-your-setup)
 - [Next steps](#next-steps)
 
-1.  1
+## Install OpenTelemetry packages
 
-    ## Install OpenTelemetry packages
+Required
 
-    Required
+```bash
+pip install opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp
+```
 
-    ```bash
-    pip install opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp
-    ```
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
+You can find your project token in [Project Settings](https://app.posthog.com/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Configure the SDK
 
-    You can find your project token in [Project Settings](https://app.posthog.com/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to send logs to PostHog.
 
-    ## Configure the SDK
+> **Note:** The logs API is still experimental in `opentelemetry-python`, so it's only exposed under the private `_logs` import path (e.g. `opentelemetry._logs`). Use these imports rather than `opentelemetry.logs`, which doesn't exist yet.
 
-    Required
+```python
+import logging
+from opentelemetry._logs import set_logger_provider
+from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 
-    Set up the OpenTelemetry SDK to send logs to PostHog.
+# Configure the logger provider
+logger_provider = LoggerProvider()
+set_logger_provider(logger_provider)
 
-    > **Note:** The logs API is still experimental in `opentelemetry-python`, so it's only exposed under the private `_logs` import path (e.g. `opentelemetry._logs`). Use these imports rather than `opentelemetry.logs`, which doesn't exist yet.
+# Create OTLP exporter with API key in header
+otlp_exporter = OTLPLogExporter(
+    endpoint="https://us.i.posthog.com/i/v1/logs",
+    headers={"Authorization": "Bearer <ph_project_token>"}
+)
 
-    ```python
-    import logging
-    from opentelemetry._logs import set_logger_provider
-    from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
-    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-    
-    # Configure the logger provider
-    logger_provider = LoggerProvider()
-    set_logger_provider(logger_provider)
-    
-    # Create OTLP exporter with API key in header
-    otlp_exporter = OTLPLogExporter(
-        endpoint="https://us.i.posthog.com/i/v1/logs",
-        headers={"Authorization": "Bearer <ph_project_token>"}
-    )
-    
-    # Add processor
-    logger_provider.add_log_record_processor(
-        BatchLogRecordProcessor(otlp_exporter)
-    )
-    
-    # Attach the OpenTelemetry handler to the root logger
-    logging.getLogger().addHandler(LoggingHandler(logger_provider=logger_provider))
-    
-    # Let INFO logs through (Python's root logger defaults to WARNING)
-    logging.getLogger().setLevel(logging.INFO)
-    ```
+# Add processor
+logger_provider.add_log_record_processor(
+    BatchLogRecordProcessor(otlp_exporter)
+)
 
-    Alternatively, you can pass the API key as a query parameter:
+# Attach the OpenTelemetry handler to the root logger
+logging.getLogger().addHandler(LoggingHandler(logger_provider=logger_provider))
 
-    ```python
-    otlp_exporter = OTLPLogExporter(
-        endpoint="https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>"
-    )
-    ```
+# Let INFO logs through (Python's root logger defaults to WARNING)
+logging.getLogger().setLevel(logging.INFO)
+```
 
-4.  4
+Alternatively, you can pass the API key as a query parameter:
 
-    ## Use OpenTelemetry logging
+```python
+otlp_exporter = OTLPLogExporter(
+    endpoint="https://us.i.posthog.com/i/v1/logs?token=<ph_project_token>"
+)
+```
 
-    Required
+## Use OpenTelemetry logging
 
-    With the handler attached in the previous step, you can start logging with standard Python logging and the records flow to PostHog:
+Required
 
-    ```python
-    import logging
-    
-    # Use standard Python logging
-    logger = logging.getLogger("my-app")
-    logger.info("User action", extra={"userId": "123", "action": "login"})
-    logger.warning("Deprecated API used", extra={"endpoint": "/old-api"})
-    logger.error("Database connection failed", extra={"error": "Connection timeout"})
-    ```
+With the handler attached in the previous step, you can start logging with standard Python logging and the records flow to PostHog:
 
-5.  5
+```python
+import logging
 
-    ## Test your setup
+# Use standard Python logging
+logger = logging.getLogger("my-app")
+logger.info("User action", extra={"userId": "123", "action": "login"})
+logger.warning("Deprecated API used", extra={"endpoint": "/old-api"})
+logger.error("Database connection failed", extra={"error": "Connection timeout"})
+```
 
-    Recommended
+## Test your setup
 
-    Once everything is configured, test that logs are flowing into PostHog:
+Recommended
 
-    1.  Send a test log from your application
-    2.  Check the PostHog Logs interface for your log entries
-    3.  Verify the logs appear in your project
+Once everything is configured, test that logs are flowing into PostHog:
 
-    [View your logs in PostHog](https://app.posthog.com/logs)
+1.  Send a test log from your application
+2.  Check the PostHog Logs interface for your log entries
+3.  Verify the logs appear in your project
 
-7.  ## Next steps
+[View your logs in PostHog](https://app.posthog.com/logs)
 
-    Checkpoint
+## Next steps
 
-    *What you can do with your logs*
+Checkpoint
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+*What you can do with your logs*
 
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

@@ -17,112 +17,102 @@ Canonical URL: https://posthog.com/docs/logs/installation/datadog
 
 If you're already using Datadog to collect logs, you can forward them to PostHog by configuring your existing Datadog log exporters (like the Datadog Agent) to send logs to PostHog's Datadog-compatible endpoint.
 
-1.  1
+## Get your project token
 
-    ## Get your project token
+Required
 
-    Required
+You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
 
-    You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal token (which starts with `phx_`).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal token (which starts with `phx_`).
+You can find your project token in [Project Settings](https://app.posthog.com/settings/project).
 
-    You can find your project token in [Project Settings](https://app.posthog.com/settings/project).
+## Configure Datadog Agent
 
-2.  2
+Required
 
-    ## Configure Datadog Agent
+Set the Datadog logs URL to point to PostHog's Datadog-compatible endpoint. The endpoint format is:
 
-    Required
+```
+https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>
+```
 
-    Set the Datadog logs URL to point to PostHog's Datadog-compatible endpoint. The endpoint format is:
+For the **Datadog Agent**, set the `DD_LOGS_CONFIG_LOGS_DD_URL` environment variable:
 
-    ```
-    https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>
-    ```
+```bash
+export DD_LOGS_CONFIG_LOGS_DD_URL="https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
+```
 
-    For the **Datadog Agent**, set the `DD_LOGS_CONFIG_LOGS_DD_URL` environment variable:
+Alternatively, you can set this in your `datadog.yaml` configuration file:
 
-    ```bash
-    export DD_LOGS_CONFIG_LOGS_DD_URL="https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
-    ```
+```yaml
+logs_config:
+  logs_dd_url: "https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
+```
 
-    Alternatively, you can set this in your `datadog.yaml` configuration file:
+## Dual-ship to Datadog and PostHog
 
-    ```yaml
-    logs_config:
-      logs_dd_url: "https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
-    ```
+Optional
 
-3.  3
+To compare PostHog and Datadog side by side, send the same logs to both at the same time. Keep `logs_dd_url` set to PostHog as shown in the previous step, then add Datadog as an additional endpoint, as described in Datadog's [dual shipping docs](https://docs.datadoghq.com/agent/configuration/dual-shipping/?tab=helm#logs):
 
-    ## Dual-ship to Datadog and PostHog
+datadog.yaml
 
-    Optional
+```yaml
+logs_config:
+  logs_dd_url: "https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
+  force_use_http: true
+  additional_endpoints:
+    - api_key: "<YOUR_DATADOG_API_KEY>"
+      Host: "agent-http-intake.logs.<YOUR_DATADOG_SITE>" # For example, datadoghq.com
+      Port: 443
+      is_reliable: true
+```
 
-    To compare PostHog and Datadog side by side, send the same logs to both at the same time. Keep `logs_dd_url` set to PostHog as shown in the previous step, then add Datadog as an additional endpoint, as described in Datadog's [dual shipping docs](https://docs.datadoghq.com/agent/configuration/dual-shipping/?tab=helm#logs):
+With `is_reliable: true`, the Agent treats both endpoints equally. If one is unavailable, logs keep flowing to the other.
 
-    datadog.yaml
+**Get a discounted trial while you test**
 
-    ```yaml
-    logs_config:
-      logs_dd_url: "https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>"
-      force_use_http: true
-      additional_endpoints:
-        - api_key: "<YOUR_DATADOG_API_KEY>"
-          Host: "agent-http-intake.logs.<YOUR_DATADOG_SITE>" # For example, datadoghq.com
-          Port: 443
-          is_reliable: true
-    ```
+Dual-shipping means you pay for the same logs twice while you compare. [Contact sales](https://posthog.com/talk-to-a-human.md) to get a discounted trial period for the time you're testing.
 
-    With `is_reliable: true`, the Agent treats both endpoints equally. If one is unavailable, logs keep flowing to the other.
+## Other Datadog log exporters
 
-    **Get a discounted trial while you test**
+Optional
 
-    Dual-shipping means you pay for the same logs twice while you compare. [Contact sales](https://posthog.com/talk-to-a-human.md) to get a discounted trial period for the time you're testing.
+If you're using other Datadog log exporters or forwarders, configure them to send logs to the same endpoint:
 
-4.  4
+```
+https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>
+```
 
-    ## Other Datadog log exporters
+The endpoint accepts logs in the standard Datadog log format, so existing integrations should work without additional changes.
 
-    Optional
+## Test your setup
 
-    If you're using other Datadog log exporters or forwarders, configure them to send logs to the same endpoint:
+Recommended
 
-    ```
-    https://us.i.posthog.com/i/v1/logs/datadog/<ph_project_token>
-    ```
+Once everything is configured, test that logs are flowing into PostHog:
 
-    The endpoint accepts logs in the standard Datadog log format, so existing integrations should work without additional changes.
+1.  Restart the Datadog Agent (or your log forwarder) to apply the configuration
+2.  Generate some log entries in your application
+3.  Check the PostHog Logs interface for your log entries
+4.  Verify the logs appear in your project
 
-5.  5
+[View your logs in PostHog](https://app.posthog.com/logs)
 
-    ## Test your setup
+## Next steps
 
-    Recommended
+Checkpoint
 
-    Once everything is configured, test that logs are flowing into PostHog:
+*What you can do with your logs*
 
-    1.  Restart the Datadog Agent (or your log forwarder) to apply the configuration
-    2.  Generate some log entries in your application
-    3.  Check the PostHog Logs interface for your log entries
-    4.  Verify the logs appear in your project
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
 
-    [View your logs in PostHog](https://app.posthog.com/logs)
-
-7.  ## Next steps
-
-    Checkpoint
-
-    *What you can do with your logs*
-
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
-
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

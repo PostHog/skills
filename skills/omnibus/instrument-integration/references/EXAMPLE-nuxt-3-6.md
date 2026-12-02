@@ -11,7 +11,7 @@ Path: example-apps/nuxt-3-6
 
 This is a [Nuxt 3.6](https://nuxt.com) example demonstrating PostHog integration with product analytics, session replay, feature flags, and error tracking.
 
-Nuxt 3.0 - 3.6 **does not** support the `@posthog/nuxt` package. You must use the `posthog-js` and `posthog-node` packages directly instead. This example also does not cover automatic source map uploads, only available through the `@posthog/nuxt` package.
+Nuxt 3.0 through 3.6 **does not** support the `@posthog/nuxt` package. You must use the `posthog-js` and `posthog-node` packages directly instead. This example also does not cover automatic source map uploads, which are only available through the `@posthog/nuxt` package.
 
 Nuxt 2.x is also distinctly different, [follow this guide instead](https://posthog.com/docs/libraries/nuxt-js-2).
 
@@ -36,14 +36,14 @@ pnpm install
 
 ### 2. Configure Environment Variables
 
-Create a `.env` file in the root directory:
+Copy `.env.example` to `.env` in the root directory and set your project token:
 
 ```bash
-NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token
+NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN=
 NUXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings). If the token is missing, the app still builds and boots: in development `nuxt.config.ts` logs a warning naming `NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN`, and PostHog is not initialized.
+Get your PostHog project token from your [PostHog project settings](https://app.posthog.com/project/settings). Leave `NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN` blank until you have a real token. When the token is unset, the app still builds and boots: outside production `nuxt.config.ts` logs a warning naming `NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN`, the client plugin logs an error in development, and PostHog is not initialized.
 
 ### 3. Run the Development Server
 
@@ -64,7 +64,7 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 ├── components/
 │   └── Header.vue            # Navigation header with auth state
 ├── composables/
-│   └── useAuth.ts            # Authentication composable
+│   └── useAuth.ts            # Authentication composable with session restore
 ├── pages/
 │   ├── index.vue             # Home/Login page
 │   ├── burrito.vue           # Demo feature page with event tracking
@@ -81,33 +81,42 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 │   │   └── burrito-relay/
 │   │       └── [...path].ts  # Reverse proxy to PostHog
 │   └── utils/
+│       ├── posthog.ts        # Shared server-side PostHog client singleton
 │       └── users.ts          # In-memory user storage utilities
 ├── types/
 │   └── nuxt-app.d.ts          # TypeScript declarations for PostHog
-├── app.vue                    # Root component with error handling
+├── app.vue                    # Root component
 └── nuxt.config.ts             # Nuxt configuration
 ```
 
 ## Key Integration Points
 
-### Client-side initialization (plugins/posthog.client.ts)
+### Client-side initialization (`plugins/posthog.client.ts`)
 
 ```typescript
+import { defineNuxtPlugin, useRuntimeConfig } from '#imports'
 import posthog from 'posthog-js'
 import type { PostHog, PostHogInterface } from 'posthog-js'
 
 export default defineNuxtPlugin((nuxtApp) => {
   const runtimeConfig = useRuntimeConfig()
-  const publicKey = runtimeConfig.public.posthog.publicKey
+  const rawKey = runtimeConfig.public.posthog?.publicKey
+  const publicKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined
 
   if (!publicKey) {
-    return { provide: { posthog: undefined } }
+    if (import.meta.env.DEV) {
+      console.error(
+        'NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
+      )
+    }
+    return { provide: { posthog: undefined as PostHog | undefined } }
   }
 
   const posthogClient = posthog.init(publicKey, {
-    api_host: '/burrito-relay', // Reverse proxy, see below
-    ui_host: 'https://us.posthog.com',
+    api_host: '/burrito-relay',
+    ui_host: String(runtimeConfig.public.posthog.host || '').includes('eu.') ? 'https://eu.posthog.com' : 'https://us.posthog.com',
     defaults: runtimeConfig.public.posthog.posthogDefaults as any,
+    tracing_headers: [window.location.hostname],
     loaded: (posthog: PostHogInterface) => {
       if (import.meta.env.MODE === 'development') posthog.debug()
     },
@@ -125,113 +134,128 @@ export default defineNuxtPlugin((nuxtApp) => {
 })
 ```
 
-The session and distinct ID are automatically passed to the backend via the `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers when `tracing_headers` is configured in the PostHog initialization.
+The session and distinct ID are automatically passed to the backend via the `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers when `tracing_headers` is configured in `posthog.init`.
 
-**Important**: do not identify users on the server-side.
+### User identification (`pages/index.vue` and `composables/useAuth.ts`)
 
-### User identification (pages/index.vue)
-
-The user is identified when the user logs in on the **client-side**.
+Identify the user with their stable user ID on login and when restoring a logged-in session from `localStorage` on page reload, keeping `username` in person properties:
 
 ```typescript
 const { $posthog: posthog } = useNuxtApp()
 
 const handleSubmit = async () => {
-  const success = await auth.login(username.value, password.value)
-  if (success) {
-    // Identifying the user once on login/sign up is enough.
-    posthog?.identify(username.value)
-    
-    // Capture login event
+  const trimmedUsername = username.value.trim()
+  if (!trimmedUsername || !password.value) return
+
+  const success = await auth.login(trimmedUsername, password.value)
+  if (success && auth.user.value?.id) {
+    posthog?.identify(auth.user.value.id, { username: auth.user.value.username })
     posthog?.capture('user_logged_in')
   }
 }
 ```
 
-The session and distinct ID are automatically passed to the backend via the `X-POSTHOG-SESSION-ID` and `X-POSTHOG-DISTINCT-ID` headers because we set the `tracing_headers` option in the PostHog initialization.
+Do not call `identify()` on the server when the client already identifies the user and forwards tracing headers.
 
-**Important**: do not identify users on the server-side.
+### Server-side PostHog singleton (`server/utils/posthog.ts`)
 
-### Server-side API routes (server/api/auth/login.post.ts, server/api/burrito/consider.post.ts)
-
-Server-side API routes create a PostHog Node client for each request and extract session and user context from request headers:
+Create one `posthog-node` client per server process and return `null` when the token is unconfigured:
 
 ```typescript
 import { PostHog } from 'posthog-node'
-import { getHeader } from 'h3'
+import { useRuntimeConfig } from '#imports'
 
-export default defineEventHandler(async (event) => {
+let posthogClient: PostHog | null = null
+let hasWarnedMissingToken = false
+
+export function useServerPostHog(): PostHog | null {
   const runtimeConfig = useRuntimeConfig()
+  const rawKey = runtimeConfig.public.posthog?.publicKey
+  const publicKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined
 
-  // Relies on tracing_headers being set in the client-side SDK
-  const sessionId = getHeader(event, 'x-posthog-session-id')
-  const distinctId = getHeader(event, 'x-posthog-distinct-id')
-
-  const posthog = new PostHog(
-    runtimeConfig.public.posthog.publicKey,
-    { 
-      host: runtimeConfig.public.posthog.host, 
+  if (!publicKey) {
+    if (process.env.NODE_ENV !== 'production' && !hasWarnedMissingToken) {
+      hasWarnedMissingToken = true
+      console.warn(
+        'NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
+      )
     }
-  )
+    return null
+  }
 
-  await posthog.withContext(
-    { sessionId: sessionId ?? undefined, distinctId: distinctId ?? undefined },
-    async () => {
-      posthog.capture({
-        event: 'server_login',
-        distinctId: distinctId ?? username,
-      })
-    }
-  )
-
-  // Always shutdown to ensure all events are flushed
-  await posthog.shutdown()
-})
-```
-
-**Key Points:**
-- Creates a new PostHog Node client for each request
-- Extracts `sessionId` and `distinctId` from request headers using `getHeader()` from `h3`
-- Uses `withContext()` to associate server-side events with the correct session/user
-- Properly shuts down the client after each request to ensure events are flushed
-
-### Event tracking (pages/burrito.vue)
-
-```typescript
-const { $posthog: posthog } = useNuxtApp()
-
-const handleConsideration = () => {
-  if (user.value) {
-    auth.incrementBurritoConsiderations()
-    
-    posthog?.capture('burrito_considered', {
-      total_considerations: user.value?.burritoConsiderations + 1,
-      username: user.value?.username,
+  if (!posthogClient) {
+    posthogClient = new PostHog(publicKey, {
+      host: runtimeConfig.public.posthog?.host || 'https://us.i.posthog.com',
+      flushAt: 1,
+      flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true,
     })
   }
+
+  return posthogClient
 }
 ```
 
-### Error tracking (app.vue, plugins/posthog.client.ts, pages/profile.vue)
+### Server-side API routes (`server/api/auth/login.post.ts`, `server/api/burrito/consider.post.ts`)
 
-Errors are captured in three ways:
+Server-side API routes reuse the singleton client and read `x-posthog-session-id` and `x-posthog-distinct-id` from incoming request headers, skipping capture when `distinctId` is absent instead of falling back to `user.id`:
 
-1. **Vue error hook** - The `vue:error` hook in `plugins/posthog.client.ts` automatically captures Vue errors:
+```typescript
+import { useServerPostHog } from '~/server/utils/posthog'
+import { getHeader } from 'h3'
+
+export default defineEventHandler(async (event) => {
+  const sessionId = getHeader(event, 'x-posthog-session-id')?.trim()
+  const distinctId = getHeader(event, 'x-posthog-distinct-id')?.trim()
+  const posthog = useServerPostHog()
+
+  if (posthog && distinctId) {
+    await posthog.withContext(
+      { sessionId: sessionId || undefined, distinctId },
+      async () => {
+        posthog.capture({
+          event: 'server_login',
+          distinctId,
+          properties: {
+            $session_id: sessionId || undefined,
+            is_new_user: isNewUser,
+            source: 'api',
+          },
+        })
+      },
+    )
+
+    await posthog.flush().catch(() => {})
+  }
+})
+```
+
+### Event tracking (`pages/burrito.vue`)
+
+Keep PII such as `username` out of event properties:
+
+```typescript
+const { $posthog } = useNuxtApp()
+
+$posthog?.capture('burrito_considered', {
+  total_considerations: response.user.burritoConsiderations,
+})
+```
+
+### Error tracking (`plugins/posthog.client.ts`, `pages/profile.vue`)
+
+Errors are captured on both unhandled Vue component errors and manual error boundaries:
+
+1. **Vue error hook**. The `vue:error` hook in `plugins/posthog.client.ts` automatically captures Vue errors:
 ```typescript
 nuxtApp.hook('vue:error', (error) => {
   posthogClient.captureException(error)
 })
 ```
 
-2. **Error boundary** - The `onErrorCaptured` in `app.vue` captures component errors:
-```typescript
-onErrorCaptured((error) => {
-  posthog?.captureException(error)
-  return false // Let the error propagate
-})
-```
-
-3. **Manual error capture** in components (pages/profile.vue):
+2. **Manual error capture** in components (`pages/profile.vue`):
 ```typescript
 const triggerTestError = () => {
   try {
@@ -241,37 +265,6 @@ const triggerTestError = () => {
   }
 }
 ```
-
-### Server-side tracking (server/api/auth/login.post.ts, server/api/burrito/consider.post.ts)
-
-Server-side events use a PostHog Node client created per request:
-
-```typescript
-const posthog = new PostHog(
-  runtimeConfig.public.posthog.publicKey,
-  { 
-    host: runtimeConfig.public.posthog.host, 
-  }
-)
-
-await posthog.withContext(
-  { sessionId: sessionId ?? undefined, distinctId: distinctId ?? undefined },
-  async () => {
-    posthog.capture({
-      event: 'server_login',
-      distinctId: distinctId ?? username,
-    })
-  }
-)
-
-await posthog.shutdown()
-```
-
-**Key Points:**
-- The PostHog Node client is created per request in each API route
-- Events are automatically associated with the correct user/session via `withContext()`
-- The `distinctId` and `sessionId` are extracted from request headers and used to maintain context between client and server
-- Always call `shutdown()` to ensure events are flushed
 
 ### Accessing PostHog in components
 
@@ -311,7 +304,7 @@ Server routes don't exist with `nuxt generate`, and all PostHog traffic passes t
 ## .env.example
 
 ```example
-NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN=your_posthog_project_token_here
+NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN=
 NUXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 
 ```
@@ -369,6 +362,8 @@ const user = computed(() => auth.user.value)
 const { $posthog: posthog } = useNuxtApp()
 
 const handleLogout = () => {
+  // Only capture logout and reset PostHog when logging out of an authenticated session.
+  if (!user.value) return
   posthog?.capture('user_logged_out')
   posthog?.reset()
   auth.logout()
@@ -383,44 +378,74 @@ const handleLogout = () => {
 
 ```ts
 interface User {
+  id: string
   username: string
   burritoConsiderations: number
 }
 
+const STORAGE_KEY = 'currentUser'
 const users = new Map<string, User>()
+let restoredUserId: string | null = null
 
-export const useAuth = () => {
-  const user = useState<User | null>('auth-user', () => {
-    if (typeof window !== 'undefined') {
-      const storedUsername = localStorage.getItem('currentUser')
-      if (storedUsername) {
-        const existingUser = users.get(storedUsername)
-        if (existingUser) {
-          return existingUser
-        }
+function readStoredUser(): User | null {
+  if (typeof window === 'undefined') return null
+  const raw = localStorage.getItem(STORAGE_KEY)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<User>
+    if (typeof parsed?.id === 'string' && parsed.id.trim() && typeof parsed?.username === 'string' && parsed.username.trim()) {
+      return {
+        id: parsed.id,
+        username: parsed.username,
+        burritoConsiderations: typeof parsed.burritoConsiderations === 'number' ? parsed.burritoConsiderations : 0,
       }
     }
-    return null
-  })
+  } catch {
+    // Ignore legacy or malformed storage values and remove them cleanly.
+  }
+  localStorage.removeItem(STORAGE_KEY)
+  return null
+}
+
+export const useAuth = () => {
+  const user = useState<User | null>('auth-user', () => readStoredUser())
+
+  // Restore persisted user state on the client after SSR hydration and re-identify with the stable user ID.
+  if (typeof window !== 'undefined') {
+    if (!user.value) {
+      const stored = readStoredUser()
+      if (stored) {
+        user.value = stored
+        users.set(stored.username, stored)
+      }
+    }
+    if (user.value?.id && restoredUserId !== user.value.id) {
+      restoredUserId = user.value.id
+      const { $posthog } = useNuxtApp()
+      $posthog?.identify(user.value.id, { username: user.value.username })
+    }
+  }
 
   const login = async (username: string, password: string): Promise<boolean> => {
-    if (!username || !password) {
+    const trimmedUsername = username.trim()
+    // Reject empty credentials before calling the API or identifying a user.
+    if (!trimmedUsername || !password) {
       return false
     }
 
     try {
       const response = await $fetch('/api/auth/login', {
         method: 'POST',
-        body: { username, password },
+        body: { username: trimmedUsername, password },
       })
 
-      if (response.success && response.user) {
-        // Update client-side state
+      if (response.success && response.user?.id) {
         user.value = response.user
-        users.set(username, response.user)
-        
+        users.set(trimmedUsername, response.user)
+        restoredUserId = response.user.id
+
         if (typeof window !== 'undefined') {
-          localStorage.setItem('currentUser', username)
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(response.user))
         }
 
         return true
@@ -434,22 +459,31 @@ export const useAuth = () => {
 
   const logout = () => {
     user.value = null
+    restoredUserId = null
     if (typeof window !== 'undefined') {
-      localStorage.removeItem('currentUser')
+      localStorage.removeItem(STORAGE_KEY)
     }
   }
 
   const setUser = (newUser: User) => {
     user.value = newUser
     users.set(newUser.username, newUser)
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(newUser))
+    }
   }
 
   const incrementBurritoConsiderations = () => {
     if (user.value) {
-      user.value.burritoConsiderations++
-      users.set(user.value.username, user.value)
-      // Trigger reactivity by creating a new object
-      user.value = { ...user.value }
+      const updated = {
+        ...user.value,
+        burritoConsiderations: user.value.burritoConsiderations + 1,
+      }
+      user.value = updated
+      users.set(updated.username, updated)
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(updated))
+      }
     }
   }
 
@@ -458,7 +492,7 @@ export const useAuth = () => {
     login,
     logout,
     setUser,
-    incrementBurritoConsiderations
+    incrementBurritoConsiderations,
   }
 }
 
@@ -469,8 +503,12 @@ export const useAuth = () => {
 ## nuxt.config.ts
 
 ```ts
-if (!process.env.NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN && process.env.NODE_ENV === 'development') {
-  console.warn('NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is not set. Skipping PostHog init.')
+// Read the project token without an empty-string fallback so unconfigured environments stay uninitialized cleanly.
+const rawPosthogToken = process.env.NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN
+const posthogToken = rawPosthogToken?.trim() ? rawPosthogToken.trim() : undefined
+
+if (!posthogToken && process.env.NODE_ENV !== 'production') {
+  console.warn('NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured')
 }
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
@@ -481,14 +519,13 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       posthog: {
-        publicKey: process.env.NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN,
-        host: process.env.NUXT_PUBLIC_POSTHOG_HOST,
+        publicKey: posthogToken,
+        host: process.env.NUXT_PUBLIC_POSTHOG_HOST?.trim() || 'https://us.i.posthog.com',
         posthogDefaults: '2026-08-30',
       },
     },
   },
 })
-
 
 ```
 
@@ -549,10 +586,9 @@ const handleConsideration = async () => {
       auth.setUser(response.user)
       hasConsidered.value = true
 
-      // Client-side tracking (in addition to server-side tracking)
+      // Client-side tracking without PII such as username in event properties.
       $posthog?.capture('burrito_considered', {
         total_considerations: response.user.burritoConsiderations,
-        username: response.user.username,
       })
 
       setTimeout(() => {
@@ -629,15 +665,22 @@ const { $posthog: posthog } = useNuxtApp()
 
 const handleSubmit = async () => {
   error.value = ''
+  const trimmedUsername = username.value.trim()
 
-  const success = await auth.login(username.value, password.value)
-  if (success) {
-    // Identifying the user once on login/sign up is enough.
-    posthog?.identify(username.value)
-    
+  // Reject blank credentials before attempting login, identify, or capture.
+  if (!trimmedUsername || !password.value) {
+    error.value = 'Please provide both username and password'
+    return
+  }
+
+  const success = await auth.login(trimmedUsername, password.value)
+  if (success && auth.user.value?.id) {
+    // Identify with the stable user ID and keep username in person properties.
+    posthog?.identify(auth.user.value.id, { username: auth.user.value.username })
+
     // Capture login event
     posthog?.capture('user_logged_in')
-    
+
     username.value = ''
     password.value = ''
   } else {
@@ -728,11 +771,17 @@ import type { PostHog, PostHogInterface } from 'posthog-js'
 
 export default defineNuxtPlugin((nuxtApp) => {
   const runtimeConfig = useRuntimeConfig()
-  const publicKey = runtimeConfig.public.posthog.publicKey
+  const rawKey = runtimeConfig.public.posthog?.publicKey
+  const publicKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined
 
-  // nuxt.config.ts warns about a missing token in development
+  // Leave the client uninitialized when the token is missing instead of passing an empty key, and log an error in development.
   if (!publicKey) {
-    return { provide: { posthog: undefined } }
+    if (import.meta.env.DEV) {
+      console.error(
+        'NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
+      )
+    }
+    return { provide: { posthog: undefined as PostHog | undefined } }
   }
 
   const posthogClient = posthog.init(publicKey, {
@@ -777,62 +826,62 @@ Disallow:
 ## server/api/auth/login.post.ts
 
 ```ts
-import { getOrCreateUser } from '~/server/utils/users'
-import { PostHog } from 'posthog-node'
-import { useRuntimeConfig } from '#imports'
+import { getOrCreateUser, users } from '~/server/utils/users'
+import { useServerPostHog } from '~/server/utils/posthog'
 import { getHeader } from 'h3'
 
 export default defineEventHandler(async (event) => {
   if (event.node.req.method !== 'POST') {
     throw createError({
       statusCode: 405,
-      statusMessage: 'Method Not Allowed'
+      statusMessage: 'Method Not Allowed',
     })
   }
 
   const body = await readBody(event)
-  const { username, password } = body
+  const { username, password } = body || {}
+  const trimmedUsername = typeof username === 'string' ? username.trim() : ''
 
-  if (!username || !password) {
+  // Reject missing credentials early so login never creates or tracks a blank user identity.
+  if (!trimmedUsername || !password) {
     throw createError({
       statusCode: 400,
-      statusMessage: 'Username and password required'
+      statusMessage: 'Username and password required',
     })
   }
 
-  // Fake auth - just get or create user
-  const user = getOrCreateUser(username)
+  const isNewUser = !users.has(trimmedUsername)
+  const user = getOrCreateUser(trimmedUsername)
 
-  const runtimeConfig = useRuntimeConfig()
+  // Read tracing headers forwarded automatically from posthog-js.
+  const sessionId = getHeader(event, 'x-posthog-session-id')?.trim()
+  const distinctId = getHeader(event, 'x-posthog-distinct-id')?.trim()
+  const posthog = useServerPostHog()
 
-    // Relies on tracing_headers being set in the client-side SDK
-  const sessionId = getHeader(event, 'x-posthog-session-id')
-  const distinctId = getHeader(event, 'x-posthog-distinct-id')
+  // Only capture when x-posthog-distinct-id is present, never falling back to user.id or a shared anonymous string.
+  if (posthog && distinctId) {
+    await posthog.withContext(
+      { sessionId: sessionId || undefined, distinctId },
+      async () => {
+        posthog.capture({
+          event: 'server_login',
+          distinctId,
+          properties: {
+            $session_id: sessionId || undefined,
+            is_new_user: isNewUser,
+            source: 'api',
+          },
+        })
+      },
+    )
 
-  const posthog = new PostHog(
-    runtimeConfig.public.posthog.publicKey,
-    {
-      host: runtimeConfig.public.posthog.host,
-      disabled: !runtimeConfig.public.posthog.publicKey,
-    }
-  )
-
-  await posthog.withContext(
-    { sessionId: sessionId ?? undefined, distinctId: distinctId ?? undefined },
-    async () => {
-      posthog.capture({
-        event: 'server_login',
-        distinctId: distinctId ?? username,
-      })
-    }
-  )
-
-  // Always shutdown to ensure all events are flushed
-  await posthog.shutdown()
+    // Flush queued events in this short-lived handler and ignore delivery errors so login still succeeds.
+    await posthog.flush().catch(() => {})
+  }
 
   return {
     success: true,
-    user: { ...user }
+    user: { ...user },
   }
 })
 
@@ -844,68 +893,67 @@ export default defineEventHandler(async (event) => {
 
 ```ts
 import { users, incrementBurritoConsiderations } from '~/server/utils/users'
-import { PostHog } from 'posthog-node'
-import { useRuntimeConfig } from '#imports'
+import { useServerPostHog } from '~/server/utils/posthog'
 import { getHeader } from 'h3'
 
 export default defineEventHandler(async (event) => {
   if (event.node.req.method !== 'POST') {
     throw createError({
       statusCode: 405,
-      statusMessage: 'Method Not Allowed'
+      statusMessage: 'Method Not Allowed',
     })
   }
 
   const body = await readBody(event)
-  const { username } = body
+  const { username } = body || {}
+  const trimmedUsername = typeof username === 'string' ? username.trim() : ''
 
-  if (!username) {
+  if (!trimmedUsername) {
     throw createError({
       statusCode: 400,
-      statusMessage: 'Username required'
+      statusMessage: 'Username required',
     })
   }
 
-  if (!users.has(username)) {
+  if (!users.has(trimmedUsername)) {
     throw createError({
       statusCode: 404,
-      statusMessage: 'User not found'
+      statusMessage: 'User not found',
     })
   }
 
   // Increment burrito considerations (fake, in-memory)
-  const user = incrementBurritoConsiderations(username)
+  const user = incrementBurritoConsiderations(trimmedUsername)
 
-  const runtimeConfig = useRuntimeConfig()
+  // Read tracing headers forwarded automatically from posthog-js.
+  const sessionId = getHeader(event, 'x-posthog-session-id')?.trim()
+  const distinctId = getHeader(event, 'x-posthog-distinct-id')?.trim()
+  const posthog = useServerPostHog()
 
-  // Relies on tracing_headers being set in the client-side SDK
-  const sessionId = getHeader(event, 'x-posthog-session-id')
-  const distinctId = getHeader(event, 'x-posthog-distinct-id')
+  // Only capture when x-posthog-distinct-id is present, never falling back to user.id or a shared anonymous string.
+  if (posthog && distinctId) {
+    await posthog.withContext(
+      { sessionId: sessionId || undefined, distinctId },
+      async () => {
+        posthog.capture({
+          event: 'burrito_considered',
+          distinctId,
+          properties: {
+            $session_id: sessionId || undefined,
+            total_considerations: user.burritoConsiderations,
+            source: 'api',
+          },
+        })
+      },
+    )
 
-  const posthog = new PostHog(
-    runtimeConfig.public.posthog.publicKey,
-    {
-      host: runtimeConfig.public.posthog.host,
-      disabled: !runtimeConfig.public.posthog.publicKey,
-    }
-  )
-
-  await posthog.withContext(
-    { sessionId: sessionId ?? undefined, distinctId: distinctId ?? undefined },
-    async () => {
-      posthog.capture({
-        event: 'burrito_considered',
-        distinctId: distinctId ?? username,
-      })
-    }
-  )
-
-  // Always shutdown to ensure all events are flushed
-  await posthog.shutdown()
+    // Flush queued events in this short-lived handler and ignore delivery errors so the request never stalls or fails.
+    await posthog.flush().catch(() => {})
+  }
 
   return {
     success: true,
-    user: { ...user }
+    user: { ...user },
   }
 })
 
@@ -982,10 +1030,54 @@ export default defineEventHandler(async (event) => {
 
 ---
 
+## server/utils/posthog.ts
+
+```ts
+import { PostHog } from 'posthog-node'
+import { useRuntimeConfig } from '#imports'
+
+let posthogClient: PostHog | null = null
+let hasWarnedMissingToken = false
+
+export function useServerPostHog(): PostHog | null {
+  const runtimeConfig = useRuntimeConfig()
+  const rawKey = runtimeConfig.public.posthog?.publicKey
+  const publicKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : undefined
+
+  // Return null when the project token is missing instead of constructing a client with an empty key or disabled flag.
+  if (!publicKey) {
+    if (process.env.NODE_ENV !== 'production' && !hasWarnedMissingToken) {
+      hasWarnedMissingToken = true
+      console.warn(
+        'NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once NUXT_PUBLIC_POSTHOG_PROJECT_TOKEN is configured',
+      )
+    }
+    return null
+  }
+
+  if (!posthogClient) {
+    posthogClient = new PostHog(publicKey, {
+      host: runtimeConfig.public.posthog?.host || 'https://us.i.posthog.com',
+      flushAt: 1,
+      flushInterval: 0,
+      requestTimeout: 2000,
+      fetchRetryCount: 0,
+      enableExceptionAutocapture: true,
+    })
+  }
+
+  return posthogClient
+}
+
+```
+
+---
+
 ## server/utils/users.ts
 
 ```ts
 interface User {
+  id: string
   username: string
   burritoConsiderations: number
 }
@@ -998,6 +1090,7 @@ export function getOrCreateUser(username: string): User {
   
   if (!user) {
     user = { 
+      id: crypto.randomUUID(),
       username, 
       burritoConsiderations: 0 
     }

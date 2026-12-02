@@ -63,6 +63,21 @@ posthog.capture("user_signed_up", distinct_id="user_123", properties={"plan": "f
 
 `capture` queues the event and returns right away. A background thread sends it.
 
+### Share context across calls
+
+Open a context with `new_context()` or `@scoped()`. Every event, exception, flag evaluation, and span inside shares the same user ID, session ID, and tags.
+
+```python
+with posthog.new_context():
+    posthog.identify_context("user_123")
+    posthog.tag("plan", "pro")
+    posthog.capture("checkout_started")
+```
+
+-   **Open a context first.** `identify_context()`, `tag()`, and `set_context_*()` silently do nothing outside `new_context()` or `@scoped()`.
+-   **Isolate requests and jobs.** Pass `fresh=True` at request or worker boundaries, so parent state doesn't leak. For web apps, use `PosthogASGIMiddleware` (FastAPI, Starlette, ASGI) or `PosthogContextMiddleware` (Django).
+-   **Use with `AsyncPosthog`.** Contexts live in `contextvars`, so `from posthog import new_context, identify_context, tag` and `PosthogASGIMiddleware` apply to `AsyncPosthog` calls too.
+
 ### Shut down
 
 Call `shutdown()` before your process exits, so queued events are sent.
@@ -82,6 +97,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from posthog import AsyncPosthog
+from posthog.integrations.asgi import PosthogASGIMiddleware
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -90,6 +106,7 @@ async def lifespan(app: FastAPI):
         yield
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(PosthogASGIMiddleware)
 ```
 
 ### The posthoganalytics package
@@ -108,61 +125,61 @@ Initialize a new PostHog client instance.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `project_api_key` | `str` | PostHog project API key/token. | *required* |
-| `host` |  | PostHog host. Defaults to the US ingestion endpoint when not set. App hosts such as `https://us.posthog.com` are mapped to the corresponding ingestion host. | `None` |
-| `debug` |  | Enable verbose SDK logging and re-raise errors from public API methods. | `False` |
-| `max_queue_size` |  | Maximum number of analytics events buffered before upload. AI events use `capture_ai_max_queue_size`. | `10000` |
-| `send` |  | If False, queueing succeeds but events are not sent. | `True` |
-| `on_error` |  | Optional callback `(error, batch)` invoked when an upload fails: by background consumers, or on the calling thread in `sync_mode`. Capture failures arrive as `CaptureError`. Without it, each failed batch logs one aggregate line. A capture that fails inside the callback logs that line instead of calling it again. Keep it short and non-blocking. Calling lifecycle methods directly is safe and deferred, but do not start another thread or task that calls `flush()`, `join()`, or `shutdown()` and then wait for it from the callback. | `None` |
-| `flush_at` |  | Number of queued events that triggers a batch upload. | `100` |
-| `flush_interval` |  | Maximum seconds a background consumer waits before flushing a partial batch. | `5.0` |
-| `max_retries` |  | Number of upload retries. Values below 0 are treated as 0. | `3` |
-| `sync_mode` |  | If True, send each event synchronously instead of using background worker threads. This blocks the calling thread; in asyncio applications such as FastAPI, use `AsyncPosthog` instead. | `False` |
-| `timeout` | `float` | HTTP request timeout in seconds for event uploads. | `15` |
-| `thread` |  | Number of background consumer threads. | `1` |
-| `poll_interval` |  | Seconds between local feature flag definition refreshes. | `30` |
-| `secret_key` |  | A Personal API Key or Project Secret API Key, used to authenticate local feature flag evaluation, remote config payloads, and decrypted flag payloads. For example, `posthog.Client(project_api_key, secret_key="phx_...")`. | `None` |
-| `personal_api_key` |  | Deprecated alias for `secret_key`. Still honored for backwards compatibility; prefer `secret_key`, which also accepts a Project Secret API Key. | `None` |
-| `disabled` |  | If True, disable captures and API requests. Useful in tests. | `False` |
-| `disable_geoip` |  | Whether to disable server-side GeoIP enrichment. Defaults to True. Events get `$geoip_disable` only when the event, context tags and `super_properties` leave it unset. | `True` |
-| `is_server` |  | Whether events are emitted from a server-side runtime. Defaults to True; set to False when using the SDK as a client/CLI so the device OS is attributed to the person normally. Events get `$is_server` only when the event, context tags and `super_properties` leave it unset. | `True` |
-| `historical_migration` |  | Mark events as historical migration imports. | `False` |
-| `feature_flags_request_timeout_seconds` | `float` | Timeout in seconds for feature flag and remote config requests. | `3` |
-| `feature_flags_request_max_retries` |  | Number of retries for feature flag requests after network, transport, or timeout failures. Defaults to 1. Set to 0 to disable retries. | `1` |
-| `app_host` | `Optional[str]` | Your PostHog app host, such as `https://posthog.example.com`. `emails` sends there. Needed only when `host` is not PostHog Cloud, for example a reverse proxy, which must not receive the secret key. | `None` |
-| `email_request_timeout_seconds` | `float` | Timeout in seconds for each email send request. Defaults to 15. | `15` |
-| `email_request_max_retries` | `int` | Number of retries for an email send after a network error, a rate limit, or an unavailable service. Defaults to 2. Set to 0 when a job runner already retries the send. | `2` |
-| `migrated_from` | `Optional[str]` | The email provider you moved from, such as `"resend"`. `emails` sends it with every request. | `None` |
-| `super_properties` |  | Properties for every captured event. They fill only keys the event leaves unset, before `before_send` runs. `$set`, `$set_once`, `$groups` and `$group_set` fill one level deep. An event's own properties and context tags override them, and `before_send` can change or remove them. | `None` |
-| `super_options` |  | Capture options for every captured event, such as `{"cookieless_mode": True}`. They fill only options the event leaves unset, before `before_send` runs. An event's own `options` and context options override them, and `before_send` can change them. They never set `process_person_profile` on identify-style events, such as `$identify` or `$set`, whose distinct ID the SDK did not generate: those default it to `True`. | `None` |
-| `enable_exception_autocapture` |  | Automatically capture uncaught exceptions. | `False` |
-| `log_captured_exceptions` |  | Also log exceptions captured by error tracking. | `False` |
-| `project_root` |  | Root path used to determine in-app stack frames for captured exceptions. Defaults to the current working directory. | `None` |
-| `privacy_mode` |  | For AI observability, capture usage metadata without prompt inputs or outputs. | `False` |
-| `enable_full_ai_capture` |  | Capture full AI content in PostHog AI wrapper events: skips string truncation and passes media (base64/data URIs) through unredacted. `privacy_mode` always wins. Wrapper events use the AI capture endpoint whether or not this is set. Defaults to False. | `False` |
-| `before_send` |  | Optional callback that can modify or drop events before upload. Return `None` to drop an event. Context tags, context options, `super_properties`, `super_options` and the values the SDK adds, such as `$is_server`, `$geoip_disable` and `$os`, fill in before it runs, so it can change or remove them. | `None` |
-| `flag_fallback_cache_url` |  | Optional feature flag fallback cache URL, such as `memory://local/?ttl=300&size=10000` or a Redis URL. | `None` |
-| `enable_local_evaluation` |  | Whether to poll feature flag definitions for local evaluation when a personal API key is configured. | `True` |
-| `flag_definition_cache_provider` | `Optional[FlagDefinitionCacheProvider]` | Optional external cache provider for sharing feature flag definitions across workers. | `None` |
-| `capture_exception_code_variables` |  | Capture local variable values on exception stack frames. | `False` |
-| `capture_trace_context` |  | When OpenTelemetry is installed and a valid span is active at capture time, add its trace and span IDs as `$trace_id` and `$span_id` properties to events captured with `capture()` and `capture_ai()`, so they can be correlated with backend traces. They fill after context tags and `super_properties`, before `before_send`. A `$trace_id` or `$span_id` from the event, a context tag or `super_properties` stops the SDK adding either ID. Exception events (`capture_exception`) always attach these IDs regardless of this setting. Defaults to False. | `False` |
-| `traces` | `Optional[dict]` | Config dict for distributed tracing. Non-empty string values for `service.name`, `service.version` and `deployment.environment` in `resource_attributes` take precedence over `service_name`, `service_version` and `environment`, respectively. Options include `service_name`, `service_version`, `environment`, `resource_attributes`, `flush_interval` (5 s), `max_queue_size` (2048), `max_export_batch_size` (512), `max_live_spans` (10000), `max_span_age` (3600 s), `max_attributes_per_span` (128), `max_events_per_span` (128), `max_attribute_value_length` (8192). `before_span_send` is a callable, or a list run in order, that receives each finished span as a dict (`trace_id`, `span_id` and `parent_span_id` are read-only) and returns it, edited, or `None` to drop it; a hook that raises drops the span. The span dict has `name`, `kind`, `status`, `attributes`, `events`, `start_time_ns`, `end_time_ns`, `trace_id`, `span_id` and `parent_span_id`, and its attributes are plain Python values. The hook runs after `posthogDistinctId` and `sessionId` are attached, so it can scrub them. It must be a regular function. An `async` hook drops every span. In a list of hooks, the first one to return `None` stops the chain. An entry that isn't callable turns tracing off for the client. Past a per-span cap, the earliest attributes and events are kept and the span reports how many were dropped. `posthogDistinctId` and `sessionId` don't count toward the attribute cap and are never dropped. `max_attribute_value_length` also applies to strings nested in lists and dictionaries. All caps are applied again after `before_span_send`. Spans beyond `max_queue_size` are dropped. An invalid value falls back to its default with a warning. Tracing is off until this is provided. Spans export on a background timer even with `sync_mode`; serverless handlers should call `flush()` before returning. Defaults to None. | `None` |
-| `code_variables_mask_patterns` |  | Variable-name patterns to mask when capturing code variables. | `None` |
-| `code_variables_ignore_patterns` |  | Variable-name patterns to omit when capturing code variables. | `None` |
-| `code_variables_mask_url_credentials` |  | Scrub credentials embedded in URLs/DSNs (e.g. `user:pass@host`) from captured code variables, regardless of the surrounding variable name. Defaults to True. | `None` |
-| `code_variables_detect_secrets` |  | Last-resort entropy-based detection that redacts high-entropy secret-looking values (API keys, tokens, strong passwords) sitting in innocuously-named variables, after the name and URL checks. Skips structured ids (UUIDs, ObjectIds, hashes). Defaults to True. | `None` |
-| `in_app_modules` | `list[str] \| None` | Module/package prefixes treated as in-app frames in captured exceptions. | `None` |
-| `enable_exception_autocapture_rate_limiting` |  | Rate limit autocaptured exceptions client-side with a token bucket per exception type. Disabled by default. | `False` |
-| `exception_autocapture_bucket_size` |  | Maximum burst of autocaptured exceptions allowed per exception type (token bucket size, clamped to 0-100). | `DEFAULT_BUCKET_SIZE` |
-| `exception_autocapture_refill_rate` |  | Tokens restored per refill interval for each exception type's bucket. | `DEFAULT_REFILL_RATE` |
-| `exception_autocapture_refill_interval_seconds` |  | Seconds between token refills for autocaptured exception rate limiting. | `DEFAULT_REFILL_INTERVAL_SECONDS` |
-| `capture_compression` | `Optional[Union[CaptureCompression, str]]` | Request-body compression for `capture()` uploads. `CaptureCompression.GZIP`, `DEFLATE` or `ZSTD` (or the strings `"gzip"`, `"deflate"` or `"zstd"`). `ZSTD` needs `pip install posthog[zstd]`. When omitted, the `POSTHOG_CAPTURE_COMPRESSION` env var is consulted, then no compression. | `None` |
-| `capture_ai_compression` | `Optional[Union[CaptureCompression, str]]` | Request-body compression for `capture_ai()` uploads, set independently of `capture_compression`. Defaults to no compression, and the env var does not apply. `CaptureCompression.ZSTD` suits large AI payloads. | `None` |
-| `capture_ai_max_queue_size` | `int` | Maximum number of AI events buffered before upload. Defaults to 1000, lower than `max_queue_size` because AI events are much larger. | `1000` |
-| `capture_ai_timeout` | `float` | Seconds allowed for one AI upload request. Defaults to 30, longer than `timeout` because AI batches are much larger. | `30` |
-| `capture_ai_max_event_bytes` | `int` | Largest serialized AI event the SDK sends; a larger one is dropped with an error log. Defaults to the AI endpoint's ceiling plus envelope headroom, and may only be lowered. | `AI_MAX_MSG_SIZE` |
+| Name | Description |
+| --- | --- |
+| `project_api_key` | `str`. PostHog project API key/token. Required. |
+| `host` | PostHog host. Defaults to the US ingestion endpoint when not set. App hosts such as `https://us.posthog.com` are mapped to the corresponding ingestion host. Default: `None`. |
+| `debug` | Enable verbose SDK logging and re-raise errors from public API methods. Default: `False`. |
+| `max_queue_size` | Maximum number of analytics events buffered before upload. AI events use `capture_ai_max_queue_size`. Default: `10000`. |
+| `send` | If False, queueing succeeds but events are not sent. Default: `True`. |
+| `on_error` | Optional callback `(error, batch)` invoked when an upload fails: by background consumers, or on the calling thread in `sync_mode`. Capture failures arrive as `CaptureError`. Without it, each failed batch logs one aggregate line. A capture that fails inside the callback logs that line instead of calling it again. Keep it short and non-blocking. Calling lifecycle methods directly is safe and deferred, but do not start another thread or task that calls `flush()`, `join()`, or `shutdown()` and then wait for it from the callback. Default: `None`. |
+| `flush_at` | Number of queued events that triggers a batch upload. Default: `100`. |
+| `flush_interval` | Maximum seconds a background consumer waits before flushing a partial batch. Default: `5.0`. |
+| `max_retries` | Number of upload retries. Values below 0 are treated as 0. Default: `3`. |
+| `sync_mode` | If True, send each event synchronously instead of using background worker threads. This blocks the calling thread; in asyncio applications such as FastAPI, use `AsyncPosthog` instead. Default: `False`. |
+| `timeout` | `float`. HTTP request timeout in seconds for event uploads. Default: `15`. |
+| `thread` | Number of background consumer threads. Default: `1`. |
+| `poll_interval` | Seconds between local feature flag definition refreshes. Default: `30`. |
+| `secret_key` | A Personal API Key or Project Secret API Key, used to authenticate local feature flag evaluation, remote config payloads, and decrypted flag payloads. For example, `posthog.Client(project_api_key, secret_key="phx_...")`. Default: `None`. |
+| `personal_api_key` | Deprecated alias for `secret_key`. Still honored for backwards compatibility; prefer `secret_key`, which also accepts a Project Secret API Key. Default: `None`. |
+| `disabled` | If True, disable captures and API requests. Useful in tests. Default: `False`. |
+| `disable_geoip` | Whether to disable server-side GeoIP enrichment. Defaults to True. Events get `$geoip_disable` only when the event, context tags and `super_properties` leave it unset. Set `disable_geoip=False` (or `$geoip_disable: False` on the event) and pass `$ip` in event properties to geolocate from a client IP. Default: `True`. |
+| `is_server` | Whether events are emitted from a server-side runtime. Defaults to True; set to False when using the SDK as a client/CLI so the device OS is attributed to the person normally. Events get `$is_server` only when the event, context tags and `super_properties` leave it unset. Default: `True`. |
+| `historical_migration` | Mark events as historical migration imports. Pass past `timestamp` values on those `capture()` calls. Default: `False`. |
+| `feature_flags_request_timeout_seconds` | `float`. Timeout in seconds for feature flag and remote config requests. Default: `3`. |
+| `feature_flags_request_max_retries` | Number of retries for feature flag requests after network, transport, or timeout failures. Defaults to 1. Set to 0 to disable retries. Default: `1`. |
+| `app_host` | `Optional[str]`. Your PostHog app host, such as `https://posthog.example.com`. `emails` sends there. Needed only when `host` is not PostHog Cloud, for example a reverse proxy, which must not receive the secret key. Default: `None`. |
+| `email_request_timeout_seconds` | `float`. Timeout in seconds for each email send request. Defaults to 15. Default: `15`. |
+| `email_request_max_retries` | `int`. Number of retries for an email send after a network error, a rate limit, or an unavailable service. Defaults to 2. Set to 0 when a job runner already retries the send. Default: `2`. |
+| `migrated_from` | `Optional[str]`. The email provider you moved from, such as `"resend"`. `emails` sends it with every request. Default: `None`. |
+| `super_properties` | Properties for every captured event. They fill only keys the event leaves unset, before `before_send` runs. `$set`, `$set_once`, `$groups` and `$group_set` fill one level deep. An event's own properties and context tags override them, and `before_send` can change or remove them. Default: `None`. |
+| `super_options` | Capture options for every captured event, such as `{"cookieless_mode": True}`. They fill only options the event leaves unset, before `before_send` runs. An event's own `options` and context options override them, and `before_send` can change them. They never set `process_person_profile` on identify-style events, such as `$identify` or `$set`, whose distinct ID the SDK did not generate: those default it to `True`. Default: `None`. |
+| `enable_exception_autocapture` | Automatically capture uncaught exceptions. Default: `False`. |
+| `log_captured_exceptions` | Also log exceptions captured by error tracking. Default: `False`. |
+| `project_root` | Root path used to determine in-app stack frames for captured exceptions. Defaults to the current working directory. Default: `None`. |
+| `privacy_mode` | For AI observability, capture usage metadata without prompt inputs or outputs. Default: `False`. |
+| `enable_full_ai_capture` | Capture full AI content in PostHog AI wrapper events: skips string truncation and passes media (base64/data URIs) through unredacted. `privacy_mode` always wins. Wrapper events use the AI capture endpoint whether or not this is set. Defaults to False. Default: `False`. |
+| `before_send` | Optional callback that can modify or drop events before upload. Return `None` to drop an event. Context tags, context options, `super_properties`, `super_options` and the values the SDK adds, such as `$is_server`, `$geoip_disable` and `$os`, fill in before it runs, so it can change or remove them. If `before_send` raises or returns a non-dict, the SDK logs the error and drops the event. A hook returning a new dict must copy `event["options"]` to preserve capture options. Default: `None`. |
+| `flag_fallback_cache_url` | Optional feature flag fallback cache URL, such as `memory://local/?ttl=300&size=10000` or a Redis URL. Default: `None`. |
+| `enable_local_evaluation` | Whether to poll feature flag definitions for local evaluation when `secret_key` is configured with a [personal API key](https://app.posthog.com/settings/user-api-keys) or [project secret API key](https://app.posthog.com/settings/environment-secret-api-keys). Default: `True`. |
+| `flag_definition_cache_provider` | `Optional[FlagDefinitionCacheProvider]`. Optional external cache provider for sharing feature flag definitions across workers, such as in Redis, rather than polling in each worker. Default: `None`. |
+| `capture_exception_code_variables` | Capture local variable values on exception stack frames. Default: `False`. |
+| `capture_trace_context` | When OpenTelemetry is installed and a valid span is active at capture time, add its trace and span IDs as `$trace_id` and `$span_id` properties to events captured with `capture()` and `capture_ai()`, so they can be correlated with backend traces. They fill after context tags and `super_properties`, before `before_send`. A `$trace_id` or `$span_id` from the event, a context tag or `super_properties` stops the SDK adding either ID. Exception events (`capture_exception`) always attach these IDs regardless of this setting. Defaults to False. Default: `False`. |
+| `traces` | `Optional[dict]`. Config dict for distributed tracing. Non-empty string values for `service.name`, `service.version` and `deployment.environment` in `resource_attributes` take precedence over `service_name`, `service_version` and `environment`, respectively. Options include `service_name`, `service_version`, `environment`, `resource_attributes`, `flush_interval` (5 s), `max_queue_size` (2048), `max_export_batch_size` (512), `max_live_spans` (10000), `max_span_age` (3600 s), `max_attributes_per_span` (128), `max_events_per_span` (128), `max_attribute_value_length` (8192). `before_span_send` is a callable, or a list run in order, that receives each finished span as a dict (`trace_id`, `span_id` and `parent_span_id` are read-only) and returns it, edited, or `None` to drop it; a hook that raises drops the span. The span dict has `name`, `kind`, `status`, `attributes`, `events`, `start_time_ns`, `end_time_ns`, `trace_id`, `span_id` and `parent_span_id`, and its attributes are plain Python values. The hook runs after `posthogDistinctId` and `sessionId` are attached, so it can scrub them. It must be a regular function. An `async` hook drops every span. In a list of hooks, the first one to return `None` stops the chain. An entry that isn't callable turns tracing off for the client. Past a per-span cap, the earliest attributes and events are kept and the span reports how many were dropped. `posthogDistinctId` and `sessionId` don't count toward the attribute cap and are never dropped. `max_attribute_value_length` also applies to strings nested in lists and dictionaries. All caps are applied again after `before_span_send`. Spans beyond `max_queue_size` are dropped. An invalid value falls back to its default with a warning. Tracing is off until this is provided. Spans export on a background timer even with `sync_mode`; serverless handlers should call `flush()` before returning. Defaults to None. Default: `None`. |
+| `code_variables_mask_patterns` | Variable-name patterns to mask when capturing code variables. Default: `None`. |
+| `code_variables_ignore_patterns` | Variable-name patterns to omit when capturing code variables. Default: `None`. |
+| `code_variables_mask_url_credentials` | Scrub credentials embedded in URLs/DSNs (e.g. `user:pass@host`) from captured code variables, regardless of the surrounding variable name. Defaults to True. Default: `None`. |
+| `code_variables_detect_secrets` | Last-resort entropy-based detection that redacts high-entropy secret-looking values (API keys, tokens, strong passwords) sitting in innocuously-named variables, after the name and URL checks. Skips structured ids (UUIDs, ObjectIds, hashes). Defaults to True. Default: `None`. |
+| `in_app_modules` | `list[str] \| None`. Module/package prefixes treated as in-app frames in captured exceptions. Default: `None`. |
+| `enable_exception_autocapture_rate_limiting` | Rate limit autocaptured exceptions client-side with a token bucket per exception type. Disabled by default. Default: `False`. |
+| `exception_autocapture_bucket_size` | Maximum burst of autocaptured exceptions allowed per exception type (token bucket size, clamped to 0-100). Default: `DEFAULT_BUCKET_SIZE`. |
+| `exception_autocapture_refill_rate` | Tokens restored per refill interval for each exception type's bucket. Default: `DEFAULT_REFILL_RATE`. |
+| `exception_autocapture_refill_interval_seconds` | Seconds between token refills for autocaptured exception rate limiting. Default: `DEFAULT_REFILL_INTERVAL_SECONDS`. |
+| `capture_compression` | `Optional[Union[CaptureCompression, str]]`. Request-body compression for `capture()` uploads. `CaptureCompression.GZIP`, `DEFLATE` or `ZSTD` (or the strings `"gzip"`, `"deflate"` or `"zstd"`). `ZSTD` needs `pip install posthog[zstd]`. When omitted, the `POSTHOG_CAPTURE_COMPRESSION` env var is consulted, then no compression. Default: `None`. |
+| `capture_ai_compression` | `Optional[Union[CaptureCompression, str]]`. Request-body compression for `capture_ai()` uploads, set independently of `capture_compression`. Defaults to no compression, and the env var does not apply. `CaptureCompression.ZSTD` suits large AI payloads. Default: `None`. |
+| `capture_ai_max_queue_size` | `int`. Maximum number of AI events buffered before upload. Defaults to 1000, lower than `max_queue_size` because AI events are much larger. Default: `1000`. |
+| `capture_ai_timeout` | `float`. Seconds allowed for one AI upload request. Defaults to 30, longer than `timeout` because AI batches are much larger. Default: `30`. |
+| `capture_ai_max_event_bytes` | `int`. Largest serialized AI event the SDK sends; a larger one is dropped with an error log. Defaults to the AI endpoint's ceiling plus envelope headroom, and may only be lowered. Default: `AI_MAX_MSG_SIZE`. |
 
 **Examples:**
 
@@ -182,26 +199,34 @@ capture(event: str, **kwargs: Unpack[OptionalCaptureArgs]) -> Optional[str]
 
 Captures an event manually. [Learn about capture best practices](https://posthog.com/docs/product-analytics/capture-events)
 
+Set special properties and identity behavior with their dedicated methods or options:
+
+-   **User identity.** Pass `distinct_id` on this call, or call `identify_context()` inside `new_context()` to tag every event in the block.
+-   **Person properties.** Call `set()` or `set_once()`, or pass `$set` and `$set_once` inside `properties`.
+-   **Groups.** Pass `groups={"company": "company_id"}` to link the event to a group, and call `group_identify()` to set properties on that group.
+-   **Personless events.** Omit `distinct_id` outside an identified context, or pass `options={"process_person_profile": False}` when supplying a `distinct_id`.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `event` | `str` | The event name to capture. | *required* |
-| `distinct_id` |  | The distinct ID of the user. |  |
-| `properties` |  | A dictionary of properties to include with the event. |  |
-| `timestamp` |  | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |  |
-| `uuid` |  | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |  |
-| `groups` |  | A dictionary of group information. It merges into a `$groups` property and wins key by key. |  |
-| `flags` |  | A FeatureFlagEvaluations snapshot from evaluate\_flags(). The exact values from the snapshot are attached with no extra /flags request. |  |
-| `send_feature_flags` |  | Deprecated. Prefer flags=... from evaluate\_flags(). When truthy, evaluates flags during capture and attaches them to the event. |  |
-| `disable_geoip` |  | Whether to disable GeoIP for this event. It wins over a `$geoip_disable` in context tags or `super_properties`. A `$geoip_disable` property in this call's `properties` wins over it. |  |
-| `options` |  | Capture options for this event, such as `{"process_person_profile": False}`. Sent as given, for PostHog to validate. They override context options and `super_options`, which fill in before `before_send` runs. An option overrides its legacy `$` property, such as `$process_person_profile`. A `None` option counts as unset. An identify-style event, such as `$identify` or `$set`, gets `process_person_profile: True` when this call leaves it unset, unless the SDK generated its distinct ID. |  |
+| Name | Description |
+| --- | --- |
+| `event` | `str`. The event name to capture. Required. |
+| `distinct_id` | The distinct ID of the user. |
+| `properties` | A dictionary of properties to include with the event. |
+| `timestamp` | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |
+| `uuid` | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |
+| `groups` | A dictionary of group information. It merges into a `$groups` property and wins key by key. |
+| `flags` | A FeatureFlagEvaluations snapshot from evaluate\_flags(). The exact values from the snapshot are attached with no extra /flags request. |
+| `send_feature_flags` | Deprecated. Prefer flags=... from evaluate\_flags(). When truthy, evaluates flags during capture and attaches them to the event. |
+| `disable_geoip` | Whether to disable GeoIP for this event. It wins over a `$geoip_disable` in context tags or `super_properties`. A `$geoip_disable` property in this call's `properties` wins over it. |
+| `options` | Capture options for this event, such as `{"process_person_profile": False}`. Sent as given, for PostHog to validate. They override context options and `super_options`, which fill in before `before_send` runs. An option overrides its legacy `$` property, such as `$process_person_profile`. A `None` option counts as unset. An identify-style event, such as `$identify` or `$set`, gets `process_person_profile: True` when this call leaves it unset, unless the SDK generated its distinct ID. |
 
 **Examples:**
 
 ```python
 # Anonymous event
 posthog.capture('some-anon-event')
+posthog.capture('background-job', distinct_id='user_123', options={'process_person_profile': False})
 ```
 
 ```python
@@ -221,7 +246,8 @@ posthog.capture(
     distinct_id="distinct_id_of_the_user",
     properties={
         "login_type": "email",
-        "is_free_trial": "true"
+        "is_free_trial": "true",
+        "$set": {"name": "Max Hedgehog"}
     }
 )
 ```
@@ -241,15 +267,18 @@ set(**kwargs: Unpack[OptionalSetArgs]) -> Optional[str]
 
 Set properties on a person profile.
 
+Uses `identify_context()` when `distinct_id` is omitted, and folds active context tags into `$set`. Without a distinct ID (explicit or from `identify_context()`), the call sends nothing and returns `None`.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` |  | The distinct ID of the user. |  |
-| `properties` |  | A dictionary of properties to set. |  |
-| `timestamp` |  | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |  |
-| `uuid` |  | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |  |
-| `disable_geoip` |  | Whether to disable GeoIP for this event. |  |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | The distinct ID of the user. |
+| `properties` | A dictionary of properties to set. |
+| `timestamp` | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |
+| `uuid` | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |
+| `disable_geoip` | Whether to disable GeoIP for this event. |
+| `options` | Capture options for this event, sent as given. `process_person_profile` defaults to `True`. |
 
 **Examples:**
 
@@ -258,7 +287,7 @@ Set properties on a person profile.
 posthog.set(distinct_id='user123', properties={'name': 'Max Hedgehog'})
 ```
 
-Note: This method will not raise exceptions. Errors are logged.
+Note: Errors are logged rather than raised unless `debug=True`.
 
 ### `Client.set_once`
 
@@ -268,15 +297,18 @@ set_once(**kwargs: Unpack[OptionalSetArgs]) -> Optional[str]
 
 Set properties on a person profile only if they haven't been set before.
 
+Follows the same context `distinct_id` and tag rules as `set()`, without overwriting existing person properties.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` |  | The distinct ID of the user. |  |
-| `properties` |  | A dictionary of properties to set once. |  |
-| `timestamp` |  | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |  |
-| `uuid` |  | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |  |
-| `disable_geoip` |  | Whether to disable GeoIP for this event. |  |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | The distinct ID of the user. |
+| `properties` | A dictionary of properties to set once. |
+| `timestamp` | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |
+| `uuid` | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |
+| `disable_geoip` | Whether to disable GeoIP for this event. |
+| `options` | Capture options for this event, sent as given. `process_person_profile` defaults to `True`. |
 
 **Examples:**
 
@@ -284,7 +316,7 @@ Set properties on a person profile only if they haven't been set before.
 posthog.set_once(distinct_id='user123', properties={'initial_signup_date': '2024-01-01'})
 ```
 
-Note: This method will not raise exceptions. Errors are logged.
+Note: Errors are logged rather than raised unless `debug=True`.
 
 ## Traces
 
@@ -302,14 +334,14 @@ Returns a span handle. Use it as a context manager to make it the active span fo
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `name` | `str` | A low-cardinality operation name, e.g. `GET /users/:id`. Variable values belong in attributes, not the name. | *required* |
-| `kind` | `Optional[str]` | `internal` (default), `server`, `client`, `producer` or `consumer`. | `None` |
-| `attributes` | `Optional[Mapping[str, Any]]` | Initial attributes. | `None` |
-| `parent` | `Union[Span, str, None]` | A span handle, or an inbound W3C `traceparent` header value to continue a remote trace. Defaults to the active span. A forked child starts with no active span; pass the parent span to continue a trace across a fork. The active span is tracked with `contextvars`, so it carries across `await`. Threads don't reliably inherit it, so pass `parent=span` in a thread or a `ThreadPoolExecutor` task. A malformed `traceparent` starts a new trace and doesn't raise. A continued trace propagates the sampled flag it received. PostHog doesn't sample, so the span is exported whichever way the flag is set. | `None` |
-| `tracestate` | `Optional[str]` | The inbound `tracestate` header accompanying a `traceparent` string `parent`; preserved and propagated. | `None` |
-| `start_time` | `Union[datetime, float, None]` | A `datetime` or epoch seconds, to backdate the span. PostHog clamps a start time more than 24 hours old to the receive time. | `None` |
+| Name | Description |
+| --- | --- |
+| `name` | `str`. A low-cardinality operation name, e.g. `GET /users/:id`. Variable values belong in attributes, not the name. Required. |
+| `kind` | `Optional[str]`. `internal` (default), `server`, `client`, `producer` or `consumer`. Default: `None`. |
+| `attributes` | `Optional[Mapping[str, Any]]`. Initial attributes. Default: `None`. |
+| `parent` | `Union[Span, str, None]`. A span handle, or an inbound W3C `traceparent` header value to continue a remote trace. Defaults to the active span. A forked child starts with no active span; pass the parent span to continue a trace across a fork. The active span is tracked with `contextvars`, so it carries across `await`. Threads don't reliably inherit it, so pass `parent=span` in a thread or a `ThreadPoolExecutor` task. A malformed `traceparent` starts a new trace and doesn't raise. A continued trace propagates the sampled flag it received. PostHog doesn't sample, so the span is exported whichever way the flag is set. Default: `None`. |
+| `tracestate` | `Optional[str]`. The inbound `tracestate` header accompanying a `traceparent` string `parent`; preserved and propagated. Default: `None`. |
+| `start_time` | `Union[datetime, float, None]`. A `datetime` or epoch seconds, to backdate the span. PostHog clamps a start time more than 24 hours old to the receive time. Default: `None`. |
 
 **Examples:**
 
@@ -351,16 +383,18 @@ alias(previous_id: ID_TYPES, distinct_id: Optional[str], timestamp: Optional[Uni
 
 Create an alias between two distinct IDs.
 
+Never alias users to a shared placeholder ID such as `"anonymous"`.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `previous_id` | `ID_TYPES` | The previous distinct ID. Required - the call is dropped with a warning if it is missing or empty. | *required* |
-| `distinct_id` | `Optional[str]` | The new distinct ID to alias to. Required - the call is dropped with a warning if it is missing or empty. The context distinct ID is never used here. | *required* |
-| `timestamp` | `Optional[Union[datetime, str]]` | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. | `None` |
-| `uuid` | `Optional[str]` | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this event. | `None` |
-| `options` | `Optional[Dict[str, Any]]` | Capture options for this event, sent as given. `process_person_profile` is `True` unless this call sets it. | `None` |
+| Name | Description |
+| --- | --- |
+| `previous_id` | `ID_TYPES`. The previous distinct ID. Required - the call is dropped with a warning if it is missing or empty. Required. |
+| `distinct_id` | `Optional[str]`. The new distinct ID to alias to. Required - the call is dropped with a warning if it is missing or empty. The context distinct ID is never used here. Required. |
+| `timestamp` | `Optional[Union[datetime, str]]`. The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. Default: `None`. |
+| `uuid` | `Optional[str]`. A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this event. Default: `None`. |
+| `options` | `Optional[Dict[str, Any]]`. Capture options for this event, sent as given. `process_person_profile` is `True` unless this call sets it. Default: `None`. |
 
 **Examples:**
 
@@ -368,7 +402,7 @@ Create an alias between two distinct IDs.
 posthog.alias(previous_id='distinct_id', distinct_id='alias_id')
 ```
 
-Note: This method will not raise exceptions. Errors are logged.
+Note: Errors are logged rather than raised unless `debug=True`.
 
 ## Capture AI
 
@@ -382,6 +416,8 @@ Capture an AI event on the dedicated AI capture endpoint.
 
 Beta: the signature is stable; operational limits (per-event size cap, batching, endpoint) may change without notice.
 
+Use the `posthog.ai` wrappers for OpenAI, Anthropic, Gemini, LangChain, and OpenTelemetry rather than building `$ai_*` payloads by hand.
+
 Takes the same arguments and returns the same value as `capture()`: the event UUID, or None when the event was not admitted (disabled client, or dropped by `before_send`). The event is queued on an isolated AI lane with its own consumer pool and a higher per-event size cap, posting to the dedicated AI ingestion endpoint. The payload is sent as given — no redaction or truncation is applied here.
 
 ## Capture exception
@@ -392,21 +428,27 @@ Takes the same arguments and returns the same value as `capture()`: the event UU
 capture_exception(exception: Optional[ExceptionArg], *, level: Optional[str] = None, **kwargs: Unpack[OptionalCaptureArgs]) -> Optional[str]
 ```
 
-Capture an exception for error tracking.
+Capture an exception for error tracking. Never raises, even when `debug=True`.
+
+Duplicate calls on the same exception instance send only one event.
+
+Contexts only autocapture uncaught exceptions escaping `new_context()`, so call `capture_exception()` manually when catching and handling an error gracefully. Passing `None` reads `sys.exc_info()`.
+
+Returns the event UUID, or `None` if skipped or dropped.
 
 When OpenTelemetry is installed and a valid span is active, its trace and span IDs are added as `$trace_id` and `$span_id` event properties, unless the event, a context tag or `super_properties` sets either one.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `exception` | `Optional[ExceptionArg]` | The exception to capture. | *required* |
-| `level` | `Optional[str]` | The `$exception_level`, such as `"warning"` or `"fatal"`. Defaults to `"error"`. An unknown value counts as unset. | `None` |
-| `distinct_id` |  | The distinct ID of the user. |  |
-| `properties` |  | A dictionary of additional properties. Reserved exception properties, such as `$exception_list` and `$exception_level`, are ignored. |  |
-| `flags` |  | A `FeatureFlagEvaluations` snapshot from `evaluate_flags()`. Attaches those exact flag values to the captured `$exception` event. |  |
-| `send_feature_flags` |  | Deprecated. Pass `flags` from `evaluate_flags()` instead. |  |
-| `disable_geoip` |  | Whether to disable GeoIP for this event. |  |
+| Name | Description |
+| --- | --- |
+| `exception` | `Optional[ExceptionArg]`. The exception to capture, or `None` to read `sys.exc_info()`. Required. |
+| `level` | `Optional[str]`. The `$exception_level`, such as `"warning"` or `"fatal"`. Defaults to `"error"`. An unknown value counts as unset. Default: `None`. |
+| `distinct_id` | The distinct ID of the user. |
+| `properties` | A dictionary of additional properties. Reserved exception properties, such as `$exception_list` and `$exception_level`, are ignored. |
+| `flags` | A `FeatureFlagEvaluations` snapshot from `evaluate_flags()`. Attaches those exact flag values to the captured `$exception` event. |
+| `send_feature_flags` | Deprecated. Pass `flags` from `evaluate_flags()` instead. |
+| `disable_geoip` | Whether to disable GeoIP for this event. |
 
 **Examples:**
 
@@ -457,9 +499,9 @@ Returning does not guarantee server receipt: pending work can remain after a tim
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `timeout_seconds` | `Optional[float]` | Seconds to wait for event queues to drain, shared across event lanes. Defaults to 10 seconds. Pass `None` to wait without a time limit; this does not guarantee successful delivery. Queued spans flush concurrently. The span exporter waits up to this many seconds for an in-flight flush, then uses a fresh drain budget once it acquires the lock. If the lock wait times out, the in-flight flush is left to finish. At least one span request is attempted after acquiring the lock, even with no budget left; retriable failures are retried after backoff while budget remains, with one last attempt at the deadline. Each span request is bounded by the client's `timeout` in seconds, and the last request is not cut short. This is therefore not a strict wall-clock limit for the whole call. With `None`, a retriable span failure is left for a later flush rather than retried within this call. | `10` |
+| Name | Description |
+| --- | --- |
+| `timeout_seconds` | `Optional[float]`. Seconds to wait for event queues to drain, shared across event lanes. Defaults to 10 seconds. Pass `None` to wait without a time limit; this does not guarantee successful delivery. Queued spans flush concurrently. The span exporter waits up to this many seconds for an in-flight flush, then uses a fresh drain budget once it acquires the lock. If the lock wait times out, the in-flight flush is left to finish. At least one span request is attempted after acquiring the lock, even with no budget left; retriable failures are retried after backoff while budget remains, with one last attempt at the deadline. Each span request is bounded by the client's `timeout` in seconds, and the last request is not cut short. This is therefore not a strict wall-clock limit for the whole call. With `None`, a retriable span failure is left for a later flush rather than retried within this call. Default: `10`. |
 
 **Examples:**
 
@@ -483,17 +525,17 @@ Get multivariate feature flag value for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send feature flag events. | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send feature flag events. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -519,18 +561,18 @@ Get the payload for a feature flag.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `match_value` | `Optional[FlagValue]` | The specific flag value to get payload for. | `None` |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `send_feature_flag_events` | `bool` | Deprecated. Use get\_feature\_flag() instead if you need events. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `match_value` | `Optional[FlagValue]`. The specific flag value to get payload for. Default: `None`. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Deprecated. Use get\_feature\_flag() instead if you need events. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Returns:**
 
@@ -571,17 +613,17 @@ if flag_result and flag_result.get_value() == 'variant-key':
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send feature flag events. | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send feature flag events. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Returns:**
 
@@ -601,15 +643,15 @@ Get feature flag variants for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 ### `Client.get_all_flags`
 
@@ -621,16 +663,16 @@ Get all feature flags for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -650,15 +692,15 @@ Get feature flags and payloads for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -676,16 +718,16 @@ Get all feature flags and their payloads for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -707,18 +749,26 @@ Prefer this over repeated `get_feature_flag()` calls and over `capture(send_feat
 
 Local evaluation is transparent: when the poller resolves a flag, the snapshot's `$feature_flag_called` events are tagged `locally_evaluated=True` and reason `"Evaluated locally"`.
 
+Scope which evaluated flags attach to `capture()` with these helpers:
+
+-   `capture(..., flags=flags)` attaches every evaluated flag in the snapshot.
+-   `capture(..., flags=flags.only_accessed())` attaches only flags read via `is_enabled()` or `get_flag()` before that call.
+-   `capture(..., flags=flags.only(["flag-key"]))` attaches only the listed flag keys.
+
+Calling `get_flag_payload()` doesn't mark a flag accessed or emit `$feature_flag_called`.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `Optional[ID_TYPES]` | The user's distinct ID. If `None`, falls back to the context distinct\_id. If still unresolvable, returns an empty snapshot. | `None` |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Mapping of group type to group key. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties to use for evaluation. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties keyed by group type. | `None` |
-| `only_evaluate_locally` | `bool` | If True, never fall back to remote evaluation — flags that can't be evaluated locally are omitted from the snapshot and listed with a reason in its `unresolved_flags`. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup. | `None` |
-| `flag_keys` | `Optional[List[str]]` | Optional list that scopes local evaluation, the underlying `/flags` request, and the returned snapshot. When omitted or `None`, all flags are evaluated. An empty list returns an empty snapshot without evaluating flags. A requested key absent from loaded local definitions is included in one remote fallback per `evaluate_flags` call unless `only_evaluate_locally` is True. If the server also does not know the key, it is omitted from the snapshot. | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override. If not provided, falls back to the context device\_id (which may be set via tracing headers). Used by experience-continuity flags to match users across distinct\_id changes. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `Optional[ID_TYPES]`. The user's distinct ID. If `None`, falls back to the context distinct\_id. If still unresolvable, returns an empty snapshot. Default: `None`. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Mapping of group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties for conditions not yet ingested or overridden locally. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties keyed by group type rather than group key, such as `{"company": {"plan": "enterprise"}}`. Default: `None`. |
+| `only_evaluate_locally` | `bool`. If True, never fall back to remote evaluation — flags that can't be evaluated locally are omitted from the snapshot and listed with a reason in its `unresolved_flags`. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `flag_keys` | `Optional[List[str]]`. Optional list that scopes local evaluation, the underlying `/flags` request, and the returned snapshot. When omitted or `None`, all flags are evaluated. An empty list returns an empty snapshot without evaluating flags. A requested key absent from loaded local definitions is included in one remote fallback per `evaluate_flags` call unless `only_evaluate_locally` is True. If the server also does not know the key, it is omitted from the snapshot. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override. If not provided, falls back to the context device\_id (which may be set via tracing headers). Used by experience-continuity flags to match users across distinct\_id changes. Default: `None`. |
 
 **Returns:**
 
@@ -748,18 +798,20 @@ group_identify(group_type: str, group_key: str, properties: Optional[Dict[str, A
 
 Identify a group and set its properties.
 
+Requires the Group Analytics add-on. Pass `name` in `properties` to set the group's display name in PostHog, and pass `groups={group_type: group_key}` on `capture()` to link events to the group.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `group_type` | `str` | The type of group (e.g., 'company', 'team'). Required - the call is dropped with a warning if it is missing or empty. | *required* |
-| `group_key` | `str` | The unique identifier for the group. Required - the call is dropped with a warning if it is missing or empty. | *required* |
-| `properties` | `Optional[Dict[str, Any]]` | A dictionary of properties to set on the group. | `None` |
-| `timestamp` | `Optional[Union[datetime, str]]` | The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. | `None` |
-| `uuid` | `Optional[Union[str, UUID]]` | A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this event. | `None` |
-| `distinct_id` | `Optional[ID_TYPES]` | The distinct ID of the user performing the action. Falls back to the context distinct ID, then to `$<group_type>_<group_key>`. | `None` |
-| `options` | `Optional[Dict[str, Any]]` | Capture options for this event, sent as given. `process_person_profile` is `True` unless this call sets it. | `None` |
+| Name | Description |
+| --- | --- |
+| `group_type` | `str`. The type of group (e.g., 'company', 'team'). Required - the call is dropped with a warning if it is missing or empty. Required. |
+| `group_key` | `str`. The unique identifier for the group. Required - the call is dropped with a warning if it is missing or empty. Required. |
+| `properties` | `Optional[Dict[str, Any]]`. A dictionary of properties to set on the group. Default: `None`. |
+| `timestamp` | `Optional[Union[datetime, str]]`. The timestamp of the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. Default: `None`. |
+| `uuid` | `Optional[Union[str, UUID]]`. A unique identifier for the event. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this event. Default: `None`. |
+| `distinct_id` | `Optional[ID_TYPES]`. The distinct ID of the user performing the action. Falls back to the context distinct ID, then to `$<group_type>_<group_key>`. Default: `None`. |
+| `options` | `Optional[Dict[str, Any]]`. Capture options for this event, sent as given. `process_person_profile` is `True` unless this call sets it. Default: `None`. |
 
 **Examples:**
 
@@ -770,7 +822,7 @@ posthog.group_identify('company', 'company_id_in_your_db', {
 })
 ```
 
-Note: This method will not raise exceptions. Errors are logged.
+Note: Errors are logged rather than raised unless `debug=True`.
 
 ## Is feature enabled
 
@@ -786,17 +838,17 @@ Check if a feature flag is enabled for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to only evaluate locally. | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send feature flag events. | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to only evaluate locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send feature flag events. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -854,6 +906,8 @@ load_feature_flags()
 
 Load feature flags for local evaluation.
 
+Requires `secret_key`. Fetches definitions synchronously on the calling thread, and starts background polling every `poll_interval` seconds when `enable_local_evaluation=True`.
+
 **Examples:**
 
 ```python
@@ -872,7 +926,9 @@ Return feature flag definitions loaded for local evaluation.
 
 | Type | Description |
 | --- | --- |
-| The currently loaded feature flag definitions, or `None` before local evaluation has loaded definitions. |  |
+| Type | Description |
+
+-   | The currently loaded feature flag definitions, or `None` before local evaluation has loaded definitions.
 
 ## SDK utils
 
@@ -900,12 +956,14 @@ new_context(fresh=False, capture_exceptions: Optional[bool] = None)
 
 Create a new context for managing shared state. Learn more about [contexts](https://posthog.com/docs/libraries/python.md#posthognew_context).
 
+Contexts store identity, session ID, options, and tags in `contextvars` across calls and `await`, then clear on exit. `identify_context()`, `tag()`, and `set_context_*()` silently do nothing outside a context.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `fresh` |  | Whether to create a fresh context that doesn't inherit from parent. | `False` |
-| `capture_exceptions` | `Optional[bool]` | Whether to automatically capture exceptions in this context. If omitted, defaults to this client's exception autocapture setting. | `None` |
+| Name | Description |
+| --- | --- |
+| `fresh` | Whether to create a fresh context that doesn't inherit from parent. Default: `False`. |
+| `capture_exceptions` | `Optional[bool]`. Whether to automatically capture exceptions in this context. If omitted, defaults to this client's exception autocapture setting. Default: `None`. |
 
 **Examples:**
 
@@ -923,12 +981,14 @@ scoped(fresh=False, capture_exceptions: Optional[bool] = None)
 
 Decorator that creates a new context for the wrapped function using this client.
 
+Works on both sync and `async def` functions. Put `scoped` closest to the function when stacking decorators.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `fresh` |  | Whether to create a fresh context that doesn't inherit from parent. | `False` |
-| `capture_exceptions` | `Optional[bool]` | Whether to automatically capture exceptions in this context. If omitted, defaults to this client's exception autocapture setting. | `None` |
+| Name | Description |
+| --- | --- |
+| `fresh` | Whether to create a fresh context that doesn't inherit from parent. Default: `False`. |
+| `capture_exceptions` | `Optional[bool]`. Whether to automatically capture exceptions in this context. If omitted, defaults to this client's exception autocapture setting. Default: `None`. |
 
 ### `Client.tag`
 
@@ -938,12 +998,18 @@ tag(name: str, value: Any) -> None
 
 Add a tag to the current context.
 
+Every event and exception captured in this context includes this key-value pair in its `properties`. Calling `set()` or `set_once()` in the context also saves active tags as person properties.
+
+If the same key appears in multiple places, explicit `properties` on the call win over context tags, and context tags win over `super_properties`.
+
+Calls outside `new_context()` or `@scoped()` do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `name` | `str` | The tag key. | *required* |
-| `value` | `Any` | The tag value. | *required* |
+| Name | Description |
+| --- | --- |
+| `name` | `str`. The tag key. Required. |
+| `value` | `Any`. The tag value. Required. |
 
 ### `Client.get_tags`
 
@@ -971,10 +1037,10 @@ Context options fill options an event leaves unset, before `before_send` runs, s
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The option name, such as `"process_person_profile"`. | *required* |
-| `value` | `Any` | The option value, sent as given. | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The option name, such as `"process_person_profile"`. Required. |
+| `value` | `Any`. The option value, sent as given. Required. |
 
 ### `Client.get_context_options`
 
@@ -998,11 +1064,15 @@ identify_context(distinct_id: str) -> None
 
 Identify the current context with a distinct ID.
 
+In Python SDK `6.0.0` and later, user identification uses the [contexts](https://posthog.com/docs/libraries/python.md#posthognew_context) pattern rather than a separate `identify()` method.
+
+Call this method inside `new_context()`, and every event, exception, flag evaluation, and span in that context is automatically tagged with this `distinct_id`. Calls outside a context do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `str` | The distinct ID to associate with the current context and its children. | *required* |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `str`. The distinct ID to associate with the current context and its children. Required. |
 
 ### `Client.set_context_session`
 
@@ -1012,11 +1082,13 @@ set_context_session(session_id: str) -> None
 
 Set the session ID for the current context.
 
+Session IDs must be valid UUIDv7 strings, such as `X-POSTHOG-SESSION-ID` from PostHog JS.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `session_id` | `str` | The session ID to associate with the current context and its children. | *required* |
+| Name | Description |
+| --- | --- |
+| `session_id` | `str`. The session ID to associate with the current context and its children. Required. |
 
 ### `Client.set_context_device_id`
 
@@ -1028,9 +1100,9 @@ Set the device ID for the current context.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `device_id` | `str` | The device ID to associate with the current context and its children. | *required* |
+| Name | Description |
+| --- | --- |
+| `device_id` | `str`. The device ID to associate with the current context and its children. Required. |
 
 ### `Client.feature_flags`
 
@@ -1050,15 +1122,15 @@ Get feature flag payloads for a user, preserving valid serialized JSON.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The distinct ID of the user. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The distinct ID of the user. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -1076,15 +1148,15 @@ Get feature flags decision.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `Optional[ID_TYPES]` | The distinct ID of the user. | `None` |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | A dictionary of group information. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | A dictionary of person properties. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | A dictionary of group properties. | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP for this request. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. | `None` |
-| `device_id` | `Optional[str]` | The device ID for this request. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `Optional[ID_TYPES]`. The distinct ID of the user. Default: `None`. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. A dictionary of group information. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. A dictionary of person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. A dictionary of group properties. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP for this request. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. A list of specific flag keys to evaluate. If provided, only these flags will be evaluated, improving performance. Default: `None`. |
+| `device_id` | `Optional[str]`. The device ID for this request. Default: `None`. |
 
 **Examples:**
 
@@ -1121,15 +1193,17 @@ Get the payload for a remote config feature flag.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The remote config feature flag key. | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The remote config feature flag key. Required. |
 
 **Returns:**
 
 | Type | Description |
 | --- | --- |
-| The payload associated with the feature flag, or `None` if the client is disabled, no personal API key is configured, or the request fails. Encrypted payloads are decrypted by PostHog before being returned. |  |
+| Type | Description |
+
+-   | The payload associated with the feature flag, or `None` if the client is disabled, no `secret_key` is configured, or the request fails. Encrypted payloads are decrypted by PostHog before being returned.
 
 **Note**
 
@@ -1145,9 +1219,9 @@ Return where a locally loaded feature flag is meant to be evaluated.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
 
 **Returns:**
 
@@ -1177,9 +1251,9 @@ A flag set to `FeatureFlagEvaluationRuntime.ALL` suits either runtime, so it is 
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `evaluation_runtime` | `Union[FeatureFlagEvaluationRuntime, str]` | The runtime to match, as a `FeatureFlagEvaluationRuntime` or its string value. | *required* |
+| Name | Description |
+| --- | --- |
+| `evaluation_runtime` | `Union[FeatureFlagEvaluationRuntime, str]`. The runtime to match, as a `FeatureFlagEvaluationRuntime` or its string value. Required. |
 
 **Returns:**
 
@@ -1204,6 +1278,10 @@ PosthogContextMiddleware(get_response)
 ```
 
 Middleware to automatically track Django requests.
+
+Place this after `AuthenticationMiddleware` in Django's `MIDDLEWARE` list so `request.user` identity and email are available. In Django REST Framework apps, pair it with `posthog.integrations.drf.exception_handler` to capture handled API errors.
+
+The middleware reads `request.user` before your view runs. After calling `django.contrib.auth.login()` in a login or signup view, call `identify_context(str(user.pk))` or hook `user_logged_in` so events in that request attach to the user.
 
 This middleware wraps all calls with a posthog context. It attempts to extract the following from the request:
 
@@ -1262,9 +1340,9 @@ Initialize the middleware with Django's next handler.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `get_response` |  | The next middleware or view handler in Django's middleware chain. May be synchronous or asynchronous. |  |
+| Name | Description |
+| --- | --- |
+| `get_response` | The next middleware or view handler in Django's middleware chain. May be synchronous or asynchronous. |
 
 #### `posthog.integrations.django.PosthogContextMiddleware.aextract_properties`
 
@@ -1396,6 +1474,47 @@ trust_tracing_headers: bool
 
 Deprecated alias for `capture_tracing_headers`.
 
+### `posthog.integrations.drf.exception_handler`
+
+```python
+exception_handler(exc: Exception, context: Mapping[str, Any]) -> Any
+```
+
+Capture handled DRF 5xx exceptions using DRF's default handler.
+
+Keep `PosthogContextMiddleware` enabled alongside this handler for request context and unhandled exceptions.
+
+**Examples:**
+
+```python
+# settings.py
+REST_FRAMEWORK = {
+    "EXCEPTION_HANDLER": "posthog.integrations.drf.exception_handler",
+}
+```
+
+### `posthog.integrations.drf.create_exception_handler`
+
+```python
+create_exception_handler(handler: Optional[Callable[[Exception, Mapping[str, Any]], Any]] = None, *, client: Optional[Client] = None, capture_exceptions: Optional[bool] = None, capture_4xx: bool = False, exception_filter: Optional[Callable[[Exception, Any, Mapping[str, Any]], bool]] = None) -> Callable[[Exception, Mapping[str, Any]], Any]
+```
+
+Create a PostHog-instrumented DRF exception handler.
+
+**Parameters:**
+
+| Name | Description |
+| --- | --- |
+| `handler` | `Optional[Callable[[Exception, Mapping[str, Any]], Any]]`. Handler to delegate to. Defaults to DRF's standard exception handler. Its return value and raised exceptions are preserved. Default: `None`. |
+| `client` | `Optional[Client]`. Optional PostHog client. Client precedence is this argument, the legacy `POSTHOG_DRF_CLIENT` alias, `POSTHOG_MW_CLIENT`, then the global PostHog client. Default: `None`. |
+| `capture_exceptions` | `Optional[bool]`. Whether to capture handled DRF exceptions. An explicit value takes precedence over `POSTHOG_MW_CAPTURE_EXCEPTIONS`. A boolean setting is used directly; an explicit `None` setting inherits the effective client's `enable_exception_autocapture`. An omitted or malformed setting preserves the legacy `True` default. Default: `None`. |
+| `capture_4xx` | `bool`. Also capture handled 4xx responses. Disabled by default to avoid reporting expected API errors. Default: `False`. |
+| `exception_filter` | `Optional[Callable[[Exception, Any, Mapping[str, Any]], bool]]`. Optional final filter called with `(exception, response, context)`. Returning `False` suppresses capture. Default: `None`. |
+
+When `POSTHOG_MW_REQUEST_FILTER` is configured, it is also applied to the underlying Django request before capture so handled errors cannot bypass the middleware's per-request exclusion.
+
+The delegated handler is called first. A `None` response is never captured here because DRF will re-raise that exception, allowing Django's middleware to capture it as unhandled.
+
 ### `posthog.integrations.flask.PosthogFlaskIntegration`
 
 ```python
@@ -1406,15 +1525,15 @@ Add PostHog request context and exception tracking to a Flask app.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `app` | `Optional[Flask]` | An optional Flask application. If omitted, call `init_app` later (the Flask application-factory pattern). | `None` |
-| `client` | `Optional[Client]` | Optional destination for automatically captured exceptions. The global client is used by default. Request context still enriches events captured through any client and does not redirect capture calls. | `None` |
-| `capture_exceptions` | `Optional[bool]` | Capture exceptions that reach Flask's unhandled exception machinery. If omitted, inherit the effective client's `enable_exception_autocapture` setting. Pass `True` or `False` to override it. | `None` |
-| `request_filter` | `Optional[Callable[[Request], bool]]` | Optional callback receiving Flask's request object. A false return value disables both context and exception capture for that request. | `None` |
-| `extra_properties` | `Optional[Callable[[Request], Mapping[str, Any]]]` | Optional callback returning additional event properties. This is useful for application-specific metadata such as an authenticated user's role. Values should not contain secrets or request bodies. | `None` |
-| `capture_tracing_headers` | `Optional[bool]` | Read PostHog distinct and session ID headers as request-scoped analytics context. Defaults to True. Explicit capture IDs and event properties take precedence. Never use these values for security. | `None` |
-| `trust_tracing_headers` | `Optional[bool]` | Deprecated alias for `capture_tracing_headers`. The capture-named option takes precedence when both are supplied. | `None` |
+| Name | Description |
+| --- | --- |
+| `app` | `Optional[Flask]`. An optional Flask application. If omitted, call `init_app` later (the Flask application-factory pattern). Default: `None`. |
+| `client` | `Optional[Client]`. Optional destination for automatically captured exceptions. The global client is used by default. Request context still enriches events captured through any client and does not redirect capture calls. Default: `None`. |
+| `capture_exceptions` | `Optional[bool]`. Capture exceptions that reach Flask's unhandled exception machinery. If omitted, inherit the effective client's `enable_exception_autocapture` setting. Pass `True` or `False` to override it. Default: `None`. |
+| `request_filter` | `Optional[Callable[[Request], bool]]`. Optional callback receiving Flask's request object. A false return value disables both context and exception capture for that request. Default: `None`. |
+| `extra_properties` | `Optional[Callable[[Request], Mapping[str, Any]]]`. Optional callback returning additional event properties. This is useful for application-specific metadata such as an authenticated user's role. Values should not contain secrets or request bodies. Default: `None`. |
+| `capture_tracing_headers` | `Optional[bool]`. Read PostHog distinct and session ID headers as request-scoped analytics context. Defaults to True. Explicit capture IDs and event properties take precedence. Never use these values for security. Default: `None`. |
+| `trust_tracing_headers` | `Optional[bool]`. Deprecated alias for `capture_tracing_headers`. The capture-named option takes precedence when both are supplied. Default: `None`. |
 
 The integration intentionally does not capture exceptions handled by an application error handler, expected HTTP exceptions, request or response bodies, query strings, cookies, authorization headers, or arbitrary headers. Call `capture_exception` explicitly from a custom error handler if a handled exception should be reported.
 
@@ -1493,15 +1612,15 @@ It creates a context for each HTTP or WebSocket request and captures exceptions 
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `app` | `_ASGIApp` | The downstream ASGI application. | *required* |
-| `client` | `Optional[Client]` | Optional destination for automatically captured exceptions. The global client is used by default. Request context still enriches events captured through any client and does not redirect capture calls. | `None` |
-| `capture_exceptions` | `Optional[bool]` | Capture exceptions escaping the downstream app. If omitted, inherit the effective client's `enable_exception_autocapture` setting. Pass `True` or `False` to override it. | `None` |
-| `request_filter` | `Optional[_RequestFilter]` | Optional sync or async callback receiving the ASGI scope. Returning `False` bypasses all instrumentation for that scope. | `None` |
-| `extra_properties` | `Optional[_ExtraProperties]` | Optional sync or async callback receiving the ASGI scope and returning additional event properties. | `None` |
-| `capture_tracing_headers` | `Optional[bool]` | Read PostHog distinct and session ID headers as request-scoped analytics context. Defaults to True. Explicit capture IDs and event properties take precedence. Never use these values for security. | `None` |
-| `trust_tracing_headers` | `Optional[bool]` | Deprecated alias for `capture_tracing_headers`. The capture-named option takes precedence when both are supplied. | `None` |
+| Name | Description |
+| --- | --- |
+| `app` | `_ASGIApp`. The downstream ASGI application. Required. |
+| `client` | `Optional[Client]`. Optional destination for automatically captured exceptions. The global client is used by default. Request context still enriches events captured through any client and does not redirect capture calls. Default: `None`. |
+| `capture_exceptions` | `Optional[bool]`. Capture exceptions escaping the downstream app. If omitted, inherit the effective client's `enable_exception_autocapture` setting. Pass `True` or `False` to override it. Default: `None`. |
+| `request_filter` | `Optional[_RequestFilter]`. Optional sync or async callback receiving the ASGI scope. Returning `False` bypasses all instrumentation for that scope. Default: `None`. |
+| `extra_properties` | `Optional[_ExtraProperties]`. Optional sync or async callback receiving the ASGI scope and returning additional event properties. Default: `None`. |
+| `capture_tracing_headers` | `Optional[bool]`. Read PostHog distinct and session ID headers as request-scoped analytics context. Defaults to True. Explicit capture IDs and event properties take precedence. Never use these values for security. Default: `None`. |
+| `trust_tracing_headers` | `Optional[bool]`. Deprecated alias for `capture_tracing_headers`. The capture-named option takes precedence when both are supplied. Default: `None`. |
 
 **Attributes:**
 
@@ -1569,13 +1688,13 @@ Celery integration that captures task lifecycle events and exceptions.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `client` | `Optional[Client]` | Optional `Client` instance. When provided, all events and exceptions are captured through this client rather than the global `posthog` module. Don't skip this if using a custom flag definition cache provider, and pass the custom `Client` instance here initialized with the custom provider so fork safety for that provider is handled correctly. | `None` |
-| `capture_exceptions` | `bool` | Whether to capture task exceptions via `capture_exception` (default `True`). | `True` |
-| `capture_task_lifecycle_events` | `bool` | Whether to emit lifecycle events of the task such as "started", "success", "failure" etc. (default `True`). | `True` |
-| `propagate_context` | `bool` | Whether to propagate PostHog context (distinct ID, session ID, tags, context options) from the producer to the worker via task headers (default `True`). | `True` |
-| `task_filter` | `Optional[Callable[[Optional[str], dict[str, Any]], bool]]` | Optional callback `(task_name, task_properties) -> bool` expected to return `False` if a given task should not be tracked. | `None` |
+| Name | Description |
+| --- | --- |
+| `client` | `Optional[Client]`. Optional `Client` instance. When provided, all events and exceptions are captured through this client rather than the global `posthog` module. Don't skip this if using a custom flag definition cache provider, and pass the custom `Client` instance here initialized with the custom provider so fork safety for that provider is handled correctly. Default: `None`. |
+| `capture_exceptions` | `bool`. Whether to capture task exceptions via `capture_exception` (default `True`). Default: `True`. |
+| `capture_task_lifecycle_events` | `bool`. Whether to emit lifecycle events of the task such as "started", "success", "failure" etc. (default `True`). Default: `True`. |
+| `propagate_context` | `bool`. Whether to propagate PostHog context (distinct ID, session ID, tags, context options) from the producer to the worker via task headers (default `True`). Default: `True`. |
+| `task_filter` | `Optional[Callable[[Optional[str], dict[str, Any]], bool]]`. Optional callback `(task_name, task_properties) -> bool` expected to return `False` if a given task should not be tracked. Default: `None`. |
 
 **Functions:**
 
@@ -1667,13 +1786,18 @@ Call this during initialization, before making API requests. Pass `None` to rese
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `socket_options` | `Optional[SocketOptions]` | A list of `(level, option, value)` tuples accepted by urllib3/`socket.setsockopt()`, or `None` to reset defaults. | *required* |
+| Name | Description |
+| --- | --- |
+| `socket_options` | `Optional[SocketOptions]`. A list of `(level, option, value)` tuples accepted by urllib3/`socket.setsockopt()`, or `None` to reset defaults. Required. |
 
-**Example**
+**Examples:**
 
-from posthog import set\_socket\_options set\_socket\_options(\[(socket.SOL\_SOCKET, socket.SO\_KEEPALIVE, 1)\])
+```python
+import socket
+from posthog import set_socket_options
+
+set_socket_options([(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)])
+```
 
 ### `posthog.request.enable_keep_alive`
 
@@ -1705,6 +1829,29 @@ Needs the `async` extra, `posthog[async]`.
 AsyncClient(project_api_key: str, host: Optional[str] = None, *, debug: bool = False, max_queue_size: int = 10000, send: bool = True, on_error=None, flush_at: int = 100, flush_interval: float = 5.0, max_retries: int = 3, timeout: float = 15, thread: int = 1, disabled: bool = False, disable_geoip: bool = True, is_server: bool = True, historical_migration: bool = False, super_properties: Optional[dict[str, Any]] = None, super_options: Optional[dict[str, Any]] = None, before_send=None, log_captured_exceptions: bool = False, project_root: Optional[str] = None, capture_exception_code_variables: bool = False, code_variables_mask_patterns=None, code_variables_ignore_patterns=None, code_variables_mask_url_credentials=None, code_variables_detect_secrets=None, in_app_modules: Optional[list[str]] = None, capture_compression: Optional[Union[CaptureCompression, str]] = None, capture_ai_compression: Optional[Union[CaptureCompression, str]] = None, capture_ai_max_queue_size: int = 1000, capture_ai_timeout: float = 30, capture_ai_max_event_bytes: int = AI_MAX_MSG_SIZE, privacy_mode: bool = False, enable_full_ai_capture: bool = False, capture_trace_context: bool = False, secret_key: Optional[str] = None, personal_api_key: Optional[str] = None, feature_flags_request_timeout_seconds: float = 3, feature_flags_request_max_retries: int = 1, app_host: Optional[str] = None, email_request_timeout_seconds: float = 15, email_request_max_retries: int = 2, migrated_from: Optional[str] = None) -> None
 ```
 
+Create an async PostHog client. Import it as `AsyncPosthog` from `posthog`.
+
+Keep one client for your app's lifetime on one event loop. Open it with `async with AsyncPosthog(...)`, or call `await shutdown()` on teardown.
+
+#### Know what to await
+
+Queue methods write to memory and return right away. Network reads and lifecycle calls are coroutines.
+
+| Call | Methods | Reach for it when |
+| --- | --- | --- |
+| Don't `await` | `capture`, `capture_ai`, `set`, `set_once`, `group_identify`, `alias`, `capture_exception` | Queueing events on the request path without waiting on HTTP |
+| `await` | `capture_immediate`, `capture_ai_immediate` | A handler must confirm the upload attempt finished before returning |
+| `await` | `evaluate_flags`, `get_remote_config_payload`, `emails.send`, `emails.get`, `flush`, `shutdown`, `join` | Evaluating flags, sending emails, or draining queues on the event loop |
+
+#### The differences from `Client`
+
+Shared constructor options behave the same as on `Client(...)`, with these differences:
+
+-   **Remote flags only.** `secret_key` authenticates `get_remote_config_payload()` and `emails`. `AsyncPosthog` doesn't poll flag definitions locally, so `enable_local_evaluation`, `poll_interval`, `flag_definition_cache_provider`, and `flag_fallback_cache_url` aren't accepted.
+-   **Async callbacks.** `before_send` and `on_error` accept regular functions or `async def` coroutines.
+-   **Shared contexts.** `AsyncPosthog` has no context methods. Open a context with `posthog.new_context()`, `posthog.scoped()`, or `PosthogASGIMiddleware`, then call `posthog.identify_context()` and `posthog.tag()` inside it.
+-   **Client-only options and methods.** `sync_mode`, `start_span()`, `metrics`, `traces`, `enable_exception_autocapture`, `enable_exception_autocapture_rate_limiting`, and the `exception_autocapture_*` rate-limit options live on sync `Posthog` only and raise `TypeError` if passed here.
+
 ### `AsyncClient.capture`
 
 ```python
@@ -1712,6 +1859,8 @@ capture(event: str, **kwargs: Unpack[OptionalCaptureArgs]) -> Optional[str]
 ```
 
 Queue an event without blocking for network delivery.
+
+Don't `await` this method. Call `await capture_immediate()` to wait for delivery, or see `Client.capture` for parameter rules.
 
 ### `AsyncClient.capture_immediate`
 
@@ -1727,17 +1876,29 @@ Capture one event and wait until its delivery attempt completes.
 set(**kwargs: Unpack[OptionalSetArgs]) -> Optional[str]
 ```
 
+Queue a `$set` event to overwrite person properties.
+
+Don't `await` this method, which uses `identify_context()` when `distinct_id` is omitted and folds active tags into `$set`. Without a distinct ID (explicit or from `identify_context()`), it sends nothing and returns `None`.
+
 ### `AsyncClient.set_once`
 
 ```python
 set_once(**kwargs: Unpack[OptionalSetArgs]) -> Optional[str]
 ```
 
+Queue a `$set_once` event to set person properties only when unset.
+
+Don't `await` this method. It follows the same context and tag rules as `set()` without overwriting existing values.
+
 ### `AsyncClient.alias`
 
 ```python
 alias(previous_id: ID_TYPES, distinct_id: Optional[str], timestamp: Optional[Union[datetime, str]] = None, uuid: Optional[str] = None, disable_geoip: Optional[bool] = None, options: Optional[Dict[str, Any]] = None) -> Optional[str]
 ```
+
+Queue a `$create_alias` event linking `previous_id` to `distinct_id`.
+
+Don't `await` this method. Neither ID falls back to `identify_context()`, and you shouldn't alias users to a shared placeholder like `"anonymous"`.
 
 ### `AsyncClient.capture_exception`
 
@@ -1757,9 +1918,12 @@ When OpenTelemetry is installed and a valid span is active, its trace and span I
 emails: AsyncEmails
 ```
 
-Send transactional email from PostHog email templates or from content in your code, and read the status of each email sent with `get`.
+Send transactional email from PostHog templates or inline code, and read delivery status with `get`.
 
-Needs `secret_key`, a project secret API key with the `transactional_email:write` scope, and `posthog[async]`. Sends go to `app_host`, or to the PostHog Cloud app host of `host`. `email_request_timeout_seconds` and `email_request_max_retries` configure each send. A disabled or shut-down client sends nothing. See `posthog.emails` for setup.
+-   **Requirements.** Needs `posthog[async]` and a `secret_key` project secret API key with the `transactional_email:write` scope.
+-   **Routing.** Sends go to `app_host`, or to the PostHog Cloud app host of `host`.
+-   **Retries and timeouts.** Configured by `email_request_timeout_seconds` and `email_request_max_retries`.
+-   **Lifecycle.** A disabled or shut-down client sends nothing. See `posthog.emails` for full setup.
 
 **Examples:**
 
@@ -1777,6 +1941,10 @@ await client.emails.send(
 async flush(timeout_seconds: Optional[float] = 10) -> None
 ```
 
+Drain queued analytics and AI events while keeping the client open.
+
+Await this before a short-lived handler returns rather than calling `shutdown()` per request.
+
 ### `AsyncClient.evaluate_flags`
 
 ```python
@@ -1793,17 +1961,27 @@ The returned snapshot has synchronous in-memory accessors. Pass it to `capture(f
 group_identify(group_type: str, group_key: str, properties: Optional[Dict[str, Any]] = None, timestamp: Optional[Union[datetime, str]] = None, uuid: Optional[Union[str, UUID]] = None, disable_geoip: Optional[bool] = None, distinct_id: Optional[ID_TYPES] = None, options: Optional[Dict[str, Any]] = None) -> Optional[str]
 ```
 
+Queue a `$groupidentify` event to update group properties.
+
+Don't `await` this method, which requires the Group Analytics add-on. Pass `name` in `properties` for the UI display name, and pass `groups` on `capture()` to link events.
+
 ### `AsyncClient.shutdown`
 
 ```python
 async shutdown() -> None
 ```
 
+Flush queued events, stop async workers, and close HTTP transports.
+
+Await this once at app teardown, or use `async with AsyncPosthog(...)`. Don't reuse the client afterward.
+
 ### `AsyncClient.join`
 
 ```python
 async join() -> None
 ```
+
+Alias for `await shutdown()`.
 
 ### `AsyncClient.capture_ai`
 
@@ -1843,13 +2021,20 @@ new_context(fresh: bool = False, capture_exceptions: Optional[bool] = None, clie
 
 Create a new context scope that will be active for the duration of the with block.
 
+Contexts store shared identity, session ID, options, and tags in `contextvars`:
+
+-   **Scope required.** `identify_context()`, `tag()`, and `set_context_*()` silently do nothing outside `new_context()` or `@scoped()`.
+-   **Propagation.** State carries across function calls and `await` automatically. New threads start with an empty context.
+-   **Inheritance.** Child contexts inherit parent values without mutating the parent. Pass `fresh=True` at request or job boundaries to clear inherited state.
+-   **Precedence.** Explicit arguments on `capture()` override context state, and context state overrides `super_properties`.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `fresh` | `bool` | Whether to start with a fresh context (default: False) | `False` |
-| `capture_exceptions` | `Optional[bool]` | Whether to capture exceptions raised within the context. If omitted, defaults to the relevant client's exception autocapture setting. | `None` |
-| `client` | `Optional[Client]` | Optional Posthog client instance to use for this context (default: None) | `None` |
+| Name | Description |
+| --- | --- |
+| `fresh` | `bool`. Whether to start with a fresh context (default: False). Default: `False`. |
+| `capture_exceptions` | `Optional[bool]`. Whether to capture uncaught exceptions escaping the `with` block. If omitted, defaults to the relevant client's exception autocapture setting. Default: `None`. |
+| `client` | `Optional[Client]`. Optional Posthog client instance to use for this context (default: None). Default: `None`. |
 
 **Examples:**
 
@@ -1868,12 +2053,14 @@ scoped(fresh=False, capture_exceptions: Optional[bool] = None)
 
 Decorator that creates a new context for the function.
 
+Works on both sync and `async def` functions. Put `scoped` closest to the function when stacking decorators.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `fresh` |  | Whether to start with a fresh context (default: False) | `False` |
-| `capture_exceptions` | `Optional[bool]` | Whether to capture and track exceptions with posthog error tracking. If omitted, defaults to the global exception autocapture setting. | `None` |
+| Name | Description |
+| --- | --- |
+| `fresh` | Whether to start with a fresh context (default: False). Default: `False`. |
+| `capture_exceptions` | `Optional[bool]`. Whether to capture and track exceptions with posthog error tracking. If omitted, defaults to the global exception autocapture setting. Default: `None`. |
 
 **Examples:**
 
@@ -1893,17 +2080,22 @@ set_context_session(session_id: str)
 
 Set the session ID for the current context.
 
+Session IDs must be valid UUIDv7 strings. Forward PostHog JS's `X-POSTHOG-SESSION-ID` header here to link backend events to Session Replay.
+
+Call this inside `new_context()` or `@scoped()`. Calls outside a context do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `session_id` | `str` | The session ID to associate with the current context and its children | *required* |
+| Name | Description |
+| --- | --- |
+| `session_id` | `str`. The session ID to associate with the current context and its children. Required. |
 
 **Examples:**
 
 ```python
-from posthog import set_context_session
-set_context_session("session_123")
+from posthog import new_context, set_context_session
+with new_context():
+    set_context_session("session_123")
 ```
 
 ### `posthog.set_context_device_id`
@@ -1914,17 +2106,20 @@ set_context_device_id(device_id: str)
 
 Set the device ID for the current context, associating all feature flag requests in this or child contexts with the given device ID.
 
+Call this inside `new_context()` or `@scoped()`. Calls outside a context do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `device_id` | `str` | The device ID to associate with the current context and its children | *required* |
+| Name | Description |
+| --- | --- |
+| `device_id` | `str`. The device ID to associate with the current context and its children. Required. |
 
 **Examples:**
 
 ```python
-from posthog import set_context_device_id
-set_context_device_id("device_123")
+from posthog import new_context, set_context_device_id
+with new_context():
+    set_context_device_id("device_123")
 ```
 
 ### `posthog.identify_context`
@@ -1935,17 +2130,20 @@ identify_context(distinct_id: str)
 
 Identify the current context with a distinct ID.
 
+Call this inside `new_context()` or `@scoped()`. Calls outside a context do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `str` | The distinct ID to associate with the current context and its children | *required* |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `str`. The distinct ID to associate with the current context and its children. Required. |
 
 **Examples:**
 
 ```python
-from posthog import identify_context
-identify_context("user_123")
+from posthog import new_context, identify_context
+with new_context():
+    identify_context("user_123")
 ```
 
 ### `posthog.set_capture_exception_code_variables_context`
@@ -1958,9 +2156,9 @@ Override code-variable capture for exceptions in the current context.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `enabled` | `bool` | Whether exceptions captured in this context should include local variable values from stack frames. | *required* |
+| Name | Description |
+| --- | --- |
+| `enabled` | `bool`. Whether exceptions captured in this context should include local variable values from stack frames. Required. |
 
 ### `posthog.set_code_variables_mask_patterns_context`
 
@@ -1972,9 +2170,9 @@ Override code-variable mask patterns for exceptions in the current context.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `mask_patterns` | `list[str]` | Variable-name patterns whose values should be replaced with `***` when code variables are captured. | *required* |
+| Name | Description |
+| --- | --- |
+| `mask_patterns` | `list[str]`. Variable-name patterns whose values should be replaced with `***` when code variables are captured. Required. |
 
 ### `posthog.set_code_variables_ignore_patterns_context`
 
@@ -1986,9 +2184,9 @@ Override code-variable ignore patterns for exceptions in the current context.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `ignore_patterns` | `list[str]` | Variable-name patterns that should be omitted entirely when code variables are captured. | *required* |
+| Name | Description |
+| --- | --- |
+| `ignore_patterns` | `list[str]`. Variable-name patterns that should be omitted entirely when code variables are captured. Required. |
 
 ### `posthog.set_code_variables_mask_url_credentials_context`
 
@@ -2014,18 +2212,21 @@ tag(name: str, value: Any)
 
 Add a tag to the current context.
 
+Call this inside `new_context()` or `@scoped()`. Calls outside a context do nothing.
+
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `name` | `str` | The tag key | *required* |
-| `value` | `Any` | The tag value | *required* |
+| Name | Description |
+| --- | --- |
+| `name` | `str`. The tag key. Required. |
+| `value` | `Any`. The tag value. Required. |
 
 **Examples:**
 
 ```python
-from posthog import tag
-tag("user_id", "123")
+from posthog import new_context, tag
+with new_context():
+    tag("plan", "pro")
 ```
 
 ### `posthog.get_tags`
@@ -2054,10 +2255,10 @@ Context options fill options an event leaves unset, before `before_send` runs, s
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The option name, such as `"process_person_profile"` | *required* |
-| `value` | `Any` | The option value, sent as given | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The option name, such as `"process_person_profile"`. Required. |
+| `value` | `Any`. The option value, sent as given. Required. |
 
 **Examples:**
 
@@ -2091,10 +2292,10 @@ Capture anything a user does within your system.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `event` | `str` | The event name to specify the event | *required* |
-| `**kwargs` | `Unpack[OptionalCaptureArgs]` | Optional arguments including: distinct\_id: Unique identifier for the user properties: Dict of event properties timestamp: When the event occurred. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this event. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. groups: Dict of group types and IDs flags: A FeatureFlagEvaluations snapshot from evaluate\_flags(). The exact values from the snapshot are attached with no extra /flags request. send\_feature\_flags: Deprecated. Prefer flags=... from evaluate\_flags(). When truthy, evaluates flags during capture and attaches them to the event. disable\_geoip: Whether to disable GeoIP lookup | `{}` |
+| Name | Description |
+| --- | --- |
+| `event` | `str`. The event name to specify the event. Required. |
+| `**kwargs` | `Unpack[OptionalCaptureArgs]`. Optional arguments including: distinct\_id: Unique identifier for the user properties: Dict of event properties timestamp: When the event occurred. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this event. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. groups: Dict of group types and IDs flags: A FeatureFlagEvaluations snapshot from evaluate\_flags(). The exact values from the snapshot are attached with no extra /flags request. send\_feature\_flags: Deprecated. Prefer flags=... from evaluate\_flags(). When truthy, evaluates flags during capture and attaches them to the event. disable\_geoip: Whether to disable GeoIP lookup. Default: `{}`. |
 
 **Details**
 
@@ -2157,10 +2358,10 @@ Takes the same arguments and returns the same value as `capture()`: the event UU
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `event` | `str` | The event name, normally one of the `$ai_*` event names. | *required* |
-| `**kwargs` | `Unpack[OptionalCaptureArgs]` | Same optional arguments as `capture()`. | `{}` |
+| Name | Description |
+| --- | --- |
+| `event` | `str`. The event name, normally one of the `$ai_*` event names. Required. |
+| `**kwargs` | `Unpack[OptionalCaptureArgs]`. Same optional arguments as `capture()`. Default: `{}`. |
 
 **Examples:**
 
@@ -2184,9 +2385,9 @@ Set properties on a user record.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `**kwargs` | `Unpack[OptionalSetArgs]` | Optional arguments including: distinct\_id: Unique identifier for the user. Falls back to the context distinct ID; if none exists, this call does nothing. properties: Dict of person properties to set. timestamp: When the properties were set. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this operation. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. disable\_geoip: Whether to disable GeoIP lookup. | `{}` |
+| Name | Description |
+| --- | --- |
+| `**kwargs` | `Unpack[OptionalSetArgs]`. Optional arguments including: distinct\_id: Unique identifier for the user. Falls back to the context distinct ID; if none exists, this call does nothing. properties: Dict of person properties to set. timestamp: When the properties were set. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this operation. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. disable\_geoip: Whether to disable GeoIP lookup. Default: `{}`. |
 
 **Details**
 
@@ -2210,9 +2411,9 @@ Set properties on a user record, only if they do not yet exist.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `**kwargs` | `Unpack[OptionalSetArgs]` | Optional arguments including: distinct\_id: Unique identifier for the user. Falls back to the context distinct ID; if none exists, this call does nothing. properties: Dict of person properties to set only once. timestamp: When the properties were set. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this operation. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. disable\_geoip: Whether to disable GeoIP lookup. | `{}` |
+| Name | Description |
+| --- | --- |
+| `**kwargs` | `Unpack[OptionalSetArgs]`. Optional arguments including: distinct\_id: Unique identifier for the user. Falls back to the context distinct ID; if none exists, this call does nothing. properties: Dict of person properties to set only once. timestamp: When the properties were set. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. uuid: Unique identifier for this operation. If omitted, one is generated and returned. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. disable\_geoip: Whether to disable GeoIP lookup. Default: `{}`. |
 
 **Details**
 
@@ -2236,16 +2437,16 @@ Set properties on a group.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `group_type` | `str` | Type of your group. Required - the call is dropped with a warning if it is missing or empty. | *required* |
-| `group_key` | `str` | Unique identifier of the group. Required - the call is dropped with a warning if it is missing or empty. | *required* |
-| `properties` | `Optional[Dict[str, Any]]` | Properties to set on the group | `None` |
-| `timestamp` | `Optional[Union[datetime, str]]` | Optional timestamp for the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. | `None` |
-| `uuid` | `Optional[str]` | Optional UUID for the event | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup | `None` |
-| `distinct_id` | `Optional[ID_TYPES]` | Optional distinct ID of the user performing the action | `None` |
-| `options` | `Optional[Dict[str, Any]]` | Optional capture options for the event, sent as given. `process_person_profile` is `True` unless this call sets it. | `None` |
+| Name | Description |
+| --- | --- |
+| `group_type` | `str`. Type of your group. Required - the call is dropped with a warning if it is missing or empty. Required. |
+| `group_key` | `str`. Unique identifier of the group. Required - the call is dropped with a warning if it is missing or empty. Required. |
+| `properties` | `Optional[Dict[str, Any]]`. Properties to set on the group. Default: `None`. |
+| `timestamp` | `Optional[Union[datetime, str]]`. Optional timestamp for the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. Default: `None`. |
+| `uuid` | `Optional[str]`. Optional UUID for the event. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `distinct_id` | `Optional[ID_TYPES]`. Optional distinct ID of the user performing the action. Default: `None`. |
+| `options` | `Optional[Dict[str, Any]]`. Optional capture options for the event, sent as given. `process_person_profile` is `True` unless this call sets it. Default: `None`. |
 
 **Examples:**
 
@@ -2268,14 +2469,14 @@ Associate user behaviour before and after they e.g. register, login, or perform 
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `previous_id` | `ID_TYPES` | The unique ID of the user before | *required* |
-| `distinct_id` | `str` | The current unique id | *required* |
-| `timestamp` | `Optional[Union[datetime, str]]` | Optional timestamp for the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. | `None` |
-| `uuid` | `Optional[str]` | Optional UUID for the event | `None` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup | `None` |
-| `options` | `Optional[Dict[str, Any]]` | Optional capture options for the event, sent as given. `process_person_profile` is `True` unless this call sets it. | `None` |
+| Name | Description |
+| --- | --- |
+| `previous_id` | `ID_TYPES`. The unique ID of the user before. Required. |
+| `distinct_id` | `str`. The current unique id. Required. |
+| `timestamp` | `Optional[Union[datetime, str]]`. Optional timestamp for the event. UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. Default: `None`. |
+| `uuid` | `Optional[str]`. Optional UUID for the event. Default: `None`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `options` | `Optional[Dict[str, Any]]`. Optional capture options for the event, sent as given. `process_person_profile` is `True` unless this call sets it. Default: `None`. |
 
 **Details**
 
@@ -2299,11 +2500,11 @@ Capture exceptions that happen in your code.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `exception` | `Optional[ExceptionArg]` | The exception to capture. If not provided, the current exception is captured via `sys.exc_info()` | `None` |
-| `level` | `Optional[str]` | The `$exception_level`, such as `"warning"` or `"fatal"`. Defaults to `"error"`. An unknown value counts as unset. | `None` |
-| `**kwargs` | `Unpack[OptionalCaptureArgs]` | Optional capture arguments including distinct\_id, properties, timestamp, uuid, groups, flags, send\_feature\_flags, disable\_geoip, and options. Reserved exception properties in `properties`, such as `$exception_list` and `$exception_level`, are ignored. | `{}` |
+| Name | Description |
+| --- | --- |
+| `exception` | `Optional[ExceptionArg]`. The exception to capture. If not provided, the current exception is captured via `sys.exc_info()`. Default: `None`. |
+| `level` | `Optional[str]`. The `$exception_level`, such as `"warning"` or `"fatal"`. Defaults to `"error"`. An unknown value counts as unset. Default: `None`. |
+| `**kwargs` | `Unpack[OptionalCaptureArgs]`. Optional capture arguments including distinct\_id, properties, timestamp, uuid, groups, flags, send\_feature\_flags, disable\_geoip, and options. Reserved exception properties in `properties`, such as `$exception_list` and `$exception_level`, are ignored. Default: `{}`. |
 
 **Details**
 
@@ -2332,17 +2533,17 @@ Use feature flags to enable or disable features for users.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key | *required* |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Groups mapping | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send feature flag events | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Groups mapping. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send feature flag events. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
 
 **Details**
 
@@ -2370,17 +2571,17 @@ Get feature flag variant for users. Used with experiments.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key | *required* |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Groups mapping from group type to group key | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties in format { group\_type\_name: { group\_properties } } | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send feature flag events | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Groups mapping from group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties in format { group\_type\_name: { group\_properties } }. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send feature flag events. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
 
 **Details**
 
@@ -2406,16 +2607,16 @@ Get all flags for a given user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Groups mapping | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | Optional list of flag keys to evaluate (evaluates all if None) | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Groups mapping. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. Optional list of flag keys to evaluate (evaluates all if None). Default: `None`. |
 
 **Details**
 
@@ -2447,17 +2648,17 @@ This method evaluates a feature flag and returns a FeatureFlagResult object cont
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Mapping of group type to group key. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties to use for evaluation. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties keyed by group type. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally. | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send a $feature\_flag\_called event. | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup. | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Mapping of group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties to use for evaluation. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties keyed by group type. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send a $feature\_flag\_called event. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
 
 Example:
 
@@ -2481,18 +2682,18 @@ Deprecated for new code. Prefer `evaluate_flags()` and `flags.get_flag_payload(k
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID. | *required* |
-| `match_value` | `Optional[FlagValue]` | Optional flag value to use when selecting a payload. | `None` |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Mapping of group type to group key. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties to use for evaluation. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties keyed by group type. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally. | `False` |
-| `send_feature_flag_events` | `bool` | Whether to send a $feature\_flag\_called event. | `True` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup. | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags. | `None` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `match_value` | `Optional[FlagValue]`. Optional flag value to use when selecting a payload. Default: `None`. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Mapping of group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties to use for evaluation. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties keyed by group type. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether to send a $feature\_flag\_called event. Default: `True`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
 
 **Returns:**
 
@@ -2510,15 +2711,17 @@ Get the payload for a remote config feature flag.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The key of the feature flag | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The key of the feature flag. Required. |
 
 **Returns:**
 
 | Type | Description |
 | --- | --- |
-| The payload associated with the feature flag. If payload is encrypted, the return value will be decrypted |  |
+| Type | Description |
+
+-   | The payload associated with the feature flag. If payload is encrypted, the return value will be decrypted
 
 **Note**
 
@@ -2534,16 +2737,16 @@ Get all feature flag values and payloads for a user.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `ID_TYPES` | The user's distinct ID. | *required* |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Mapping of group type to group key. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties to use for evaluation. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties keyed by group type. | `None` |
-| `only_evaluate_locally` | `bool` | Whether to evaluate only locally. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup. | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override for experience-continuity flags. | `None` |
-| `flag_keys_to_evaluate` | `Optional[list[str]]` | Optional list of flag keys to evaluate. Evaluates all flags when omitted. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `ID_TYPES`. The user's distinct ID. Required. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Mapping of group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties to use for evaluation. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties keyed by group type. Default: `None`. |
+| `only_evaluate_locally` | `bool`. Whether to evaluate only locally. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override for experience-continuity flags. Default: `None`. |
+| `flag_keys_to_evaluate` | `Optional[list[str]]`. Optional list of flag keys to evaluate. Evaluates all flags when omitted. Default: `None`. |
 
 **Returns:**
 
@@ -2563,16 +2766,16 @@ Prefer this over repeated `get_feature_flag()` calls and over `capture(send_feat
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` | `Optional[ID_TYPES]` | The user's distinct ID. If `None`, falls back to the context distinct\_id. If still unresolvable, returns an empty snapshot. | `None` |
-| `groups` | `Optional[Mapping[str, Union[str, int]]]` | Mapping of group type to group key. | `None` |
-| `person_properties` | `Optional[Dict[str, Any]]` | Person properties to use for evaluation. | `None` |
-| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]` | Group properties keyed by group type. | `None` |
-| `only_evaluate_locally` | `bool` | If `True`, never fall back to remote evaluation and omit flags that cannot be evaluated locally. The snapshot's `unresolved_flags` lists them with a reason. | `False` |
-| `disable_geoip` | `Optional[bool]` | Whether to disable GeoIP lookup. | `None` |
-| `flag_keys` | `Optional[list[str]]` | Optional list that scopes local evaluation, the underlying `/flags` request, and the returned snapshot. When omitted or `None`, all flags are evaluated. An empty list returns an empty snapshot without evaluating flags. A requested key absent from loaded local definitions is included in one remote fallback per `evaluate_flags` call unless `only_evaluate_locally` is `True`. If the server also does not know the key, it is omitted from the snapshot. | `None` |
-| `device_id` | `Optional[str]` | Optional device ID override. If not provided, falls back to the context device\_id (which may be set via tracing headers). Used by experience-continuity flags to match users across distinct\_id changes. | `None` |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | `Optional[ID_TYPES]`. The user's distinct ID. If `None`, falls back to the context distinct\_id. If still unresolvable, returns an empty snapshot. Default: `None`. |
+| `groups` | `Optional[Mapping[str, Union[str, int]]]`. Mapping of group type to group key. Default: `None`. |
+| `person_properties` | `Optional[Dict[str, Any]]`. Person properties to use for evaluation. Default: `None`. |
+| `group_properties` | `Optional[Dict[str, Dict[str, Any]]]`. Group properties keyed by group type. Default: `None`. |
+| `only_evaluate_locally` | `bool`. If `True`, never fall back to remote evaluation and omit flags that cannot be evaluated locally. The snapshot's `unresolved_flags` lists them with a reason. Default: `False`. |
+| `disable_geoip` | `Optional[bool]`. Whether to disable GeoIP lookup. Default: `None`. |
+| `flag_keys` | `Optional[list[str]]`. Optional list that scopes local evaluation, the underlying `/flags` request, and the returned snapshot. When omitted or `None`, all flags are evaluated. An empty list returns an empty snapshot without evaluating flags. A requested key absent from loaded local definitions is included in one remote fallback per `evaluate_flags` call unless `only_evaluate_locally` is `True`. If the server also does not know the key, it is omitted from the snapshot. Default: `None`. |
+| `device_id` | `Optional[str]`. Optional device ID override. If not provided, falls back to the context device\_id (which may be set via tracing headers). Used by experience-continuity flags to match users across distinct\_id changes. Default: `None`. |
 
 **Examples:**
 
@@ -2670,9 +2873,9 @@ Returning does not guarantee server receipt: pending work can remain after a tim
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `timeout_seconds` | `Optional[float]` | Seconds to wait for event queues to drain, shared across event lanes. Defaults to 10 seconds. Pass `None` to wait without a time limit; this does not guarantee successful delivery. Queued spans flush concurrently, waiting up to this many seconds for an in-flight flush before starting a fresh drain budget. A lock wait timeout leaves the in-flight flush to finish. At least one span request is attempted after acquiring the lock, even with no budget left; retriable failures are retried after backoff while budget remains, with one last attempt at the deadline. The last span request is not cut short and is bounded by the client's `timeout` in seconds, so this is not a strict wall-clock limit for the whole call. With `None`, a retriable span failure is left for a later flush rather than retried within this call. | `10` |
+| Name | Description |
+| --- | --- |
+| `timeout_seconds` | `Optional[float]`. Seconds to wait for event queues to drain, shared across event lanes. Defaults to 10 seconds. Pass `None` to wait without a time limit; this does not guarantee successful delivery. Queued spans flush concurrently, waiting up to this many seconds for an in-flight flush before starting a fresh drain budget. A lock wait timeout leaves the in-flight flush to finish. At least one span request is attempted after acquiring the lock, even with no budget left; retriable failures are retried after backoff while budget remains, with one last attempt at the deadline. The last span request is not cut short and is bounded by the client's `timeout` in seconds, so this is not a strict wall-clock limit for the whole call. With `None`, a retriable span failure is left for a later flush rather than retried within this call. Default: `10`. |
 
 **Examples:**
 
@@ -2712,14 +2915,14 @@ Returns a span handle. Use it as a context manager to make it the active span fo
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `name` | `str` | A low-cardinality operation name, e.g. `GET /users/:id`. Variable values belong in attributes, not the name. | *required* |
-| `kind` | `Optional[str]` | `internal` (default), `server`, `client`, `producer` or `consumer`. | `None` |
-| `attributes` | `Optional[Mapping[str, Any]]` | Initial attributes. | `None` |
-| `parent` | `Union[Span, str, None]` | A span handle, or an inbound W3C `traceparent` header value to continue a remote trace. Defaults to the active span. | `None` |
-| `tracestate` | `Optional[str]` | The inbound `tracestate` header accompanying a `traceparent` string `parent`; preserved and propagated. | `None` |
-| `start_time` | `Union[datetime, float, None]` | A `datetime` or epoch seconds, to backdate the span. | `None` |
+| Name | Description |
+| --- | --- |
+| `name` | `str`. A low-cardinality operation name, e.g. `GET /users/:id`. Variable values belong in attributes, not the name. Required. |
+| `kind` | `Optional[str]`. `internal` (default), `server`, `client`, `producer` or `consumer`. Default: `None`. |
+| `attributes` | `Optional[Mapping[str, Any]]`. Initial attributes. Default: `None`. |
+| `parent` | `Union[Span, str, None]`. A span handle, or an inbound W3C `traceparent` header value to continue a remote trace. Defaults to the active span. Default: `None`. |
+| `tracestate` | `Optional[str]`. The inbound `tracestate` header accompanying a `traceparent` string `parent`; preserved and propagated. Default: `None`. |
+| `start_time` | `Union[datetime, float, None]`. A `datetime` or epoch seconds, to backdate the span. Default: `None`. |
 
 **Examples:**
 
@@ -2797,17 +3000,17 @@ Optional arguments for the capture method.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` |  | Unique identifier for the person associated with this event. If not set, the context distinct\_id is used, if available, otherwise a UUID is generated, and the event is marked as personless. Setting context-level distinct\_id's is recommended. |  |
-| `properties` |  | Dictionary of properties to track with the event |  |
-| `timestamp` |  | When the event occurred (defaults to current time). UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |  |
-| `uuid` |  | Unique identifier for this specific event. If not provided, one is generated. The event UUID is returned, so you can correlate it with actions in your app (like showing users an error ID if you capture an exception). If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |  |
-| `groups` |  | Group identifiers to associate with this event (format: {group\_type: group\_key}) |  |
-| `flags` |  | A `FeatureFlagEvaluations` snapshot from `evaluate_flags()`. The exact flag values from the snapshot are attached to the event with no additional network call — prefer this over `send_feature_flags`. |  |
-| `send_feature_flags` |  | Deprecated — prefer `flags` with a `FeatureFlagEvaluations` snapshot. Whether to include currently active feature flags in the event properties. Can be a boolean or a SendFeatureFlagsOptions object. Defaults to False. Fires a hidden `/flags` request on capture and may return different values than the ones the code branched on. |  |
-| `disable_geoip` |  | Whether to disable GeoIP lookup for this event. Defaults to False. |  |
-| `options` |  | Capture options for this event, such as `{"process_person_profile": False}`. Sent as given, for PostHog to validate. An option wins over its legacy `$` property, such as `$process_person_profile`. A value that is not a dict is logged and ignored. An identify-style event, such as `$identify` or `$set`, gets `process_person_profile: True` when this call leaves it unset, unless the SDK generated its distinct ID. |  |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | Unique identifier for the person associated with this event. If not set, the context distinct\_id is used, if available, otherwise a UUID is generated, and the event is marked as personless. Setting context-level distinct\_id's is recommended. |
+| `properties` | Dictionary of properties to track with the event |
+| `timestamp` | When the event occurred (defaults to current time). UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |
+| `uuid` | Unique identifier for this specific event. If not provided, one is generated. The event UUID is returned, so you can correlate it with actions in your app (like showing users an error ID if you capture an exception). If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |
+| `groups` | Group identifiers to associate with this event (format: {group\_type: group\_key}) |
+| `flags` | A `FeatureFlagEvaluations` snapshot from `evaluate_flags()`. The exact flag values from the snapshot are attached to the event with no additional network call — prefer this over `send_feature_flags`. |
+| `send_feature_flags` | Deprecated — prefer `flags` with a `FeatureFlagEvaluations` snapshot. Whether to include currently active feature flags in the event properties. Can be a boolean or a SendFeatureFlagsOptions object. Defaults to False. Fires a hidden `/flags` request on capture and may return different values than the ones the code branched on. |
+| `disable_geoip` | Whether to disable GeoIP lookup for this event. Defaults to False. |
+| `options` | Capture options for this event, such as `{"process_person_profile": False}`. Sent as given, for PostHog to validate. An option wins over its legacy `$` property, such as `$process_person_profile`. A value that is not a dict is logged and ignored. An identify-style event, such as `$identify` or `$set`, gets `process_person_profile: True` when this call leaves it unset, unless the SDK generated its distinct ID. |
 
 **Attributes:**
 
@@ -2949,11 +3152,11 @@ Return whether the flag is enabled. Fires `$feature_flag_called` on the first ac
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The feature flag key. | *required* |
-| `default_value` | `bool` | Returned when the flag has no value in this evaluation — the key was not part of the evaluated set, the server marked its record failed, or the evaluation itself came back empty (failed `/flags` request, quota limit, or no resolvable `distinct_id`). Defaults to `False`. | `False` |
-| `send_feature_flag_events` | `bool` | Whether this read sends `$feature_flag_called`. When `False`, no event is sent and the dedupe cache is left alone, but the key still counts as accessed for `only_accessed`. | `True` |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The feature flag key. Required. |
+| `default_value` | `bool`. Returned when the flag has no value in this evaluation — the key was not part of the evaluated set, the server marked its record failed, or the evaluation itself came back empty (failed `/flags` request, quota limit, or no resolvable `distinct_id`). Defaults to `False`. Default: `False`. |
+| `send_feature_flag_events` | `bool`. Whether this read sends `$feature_flag_called`. When `False`, no event is sent and the dedupe cache is left alone, but the key still counts as accessed for `only_accessed`. Default: `True`. |
 
 A flag that has a value always wins over `default_value`, including a disabled flag, which returns `False` even when `default_value=True`.
 
@@ -3035,10 +3238,10 @@ Create a FeatureFlagResult from a FeatureFlag object.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `details` | `Union[FeatureFlag, None]` | The FeatureFlag object to convert. | *required* |
-| `override_match_value` | `Optional[FlagValue]` | If provided, this value will be used to populate the enabled and variant fields instead of the values from the FeatureFlag. A server-marked failure returns None even when this override is provided. | `None` |
+| Name | Description |
+| --- | --- |
+| `details` | `Union[FeatureFlag, None]`. The FeatureFlag object to convert. Required. |
+| `override_match_value` | `Optional[FlagValue]`. If provided, this value will be used to populate the enabled and variant fields instead of the values from the FeatureFlag. A server-marked failure returns None even when this override is provided. Default: `None`. |
 
 **Returns:**
 
@@ -3056,11 +3259,11 @@ Creates a FeatureFlagResult from a flag value and payload.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `key` | `str` | The unique identifier of the feature flag. | *required* |
-| `value` | `Union[FlagValue, None]` | The value of the flag (string variant or boolean). | *required* |
-| `payload` | `Any` | Additional data associated with the feature flag. | *required* |
+| Name | Description |
+| --- | --- |
+| `key` | `str`. The unique identifier of the feature flag. Required. |
+| `value` | `Union[FlagValue, None]`. The value of the flag (string variant or boolean). Required. |
+| `payload` | `Any`. Additional data associated with the feature flag. Required. |
 
 **Returns:**
 
@@ -3221,11 +3424,14 @@ Bases: `str`, `Enum`
 
 Why local evaluation left a flag without a value.
 
-Reported by `FeatureFlagEvaluations.unresolved_flags`. Inheriting from `str` keeps the members directly comparable to their string values. When more than one cause applies, the first reason in the order below is reported.
+Reported by `FeatureFlagEvaluations.unresolved_flags`. Inheriting from `str` keeps the members directly comparable to their string values. When more than one cause applies, the first reason in the order below is reported:
 
-**Values**
-
-EXPERIENCE\_CONTINUITY: The flag has experience continuity enabled, which local evaluation never resolves. Change the flag to fix it. UNSUPPORTED\_DEFINITION: The flag uses something the local evaluator does not support, such as a static cohort, an unknown operator or filter type, a malformed value, a dependency with no loaded definition or a circular dependency. Change the flag or upgrade the SDK to fix it. UNRESOLVED\_DEPENDENCY: A flag this flag depends on has a loaded definition but was unresolved. MISSING\_CONTEXT: The call did not pass a property, group property or device id the flag needs, or passed it in an unusable form. Pass it to fix it.
+| Reason | Cause |
+| --- | --- |
+| `EXPERIENCE_CONTINUITY` | The flag has experience continuity enabled, which local evaluation never resolves. Change the flag to fix it. |
+| `UNSUPPORTED_DEFINITION` | The flag uses something the local evaluator doesn't support, such as a static cohort, an unknown operator or filter type, a malformed value, a dependency with no loaded definition, or a circular dependency. Change the flag or upgrade the SDK to fix it. |
+| `UNRESOLVED_DEPENDENCY` | A flag this flag depends on has a loaded definition but was unresolved. |
+| `MISSING_CONTEXT` | The call didn't pass a property, group property, or device ID the flag needs, or passed it in an unusable form. Pass it to fix it. |
 
 **Attributes:**
 
@@ -3621,9 +3827,9 @@ Read what happened to an email that `send` queued.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `message_id` | `Union[str, UUID]` | The `id` of the `SendEmailResult` that `send` returned. | *required* |
+| Name | Description |
+| --- | --- |
+| `message_id` | `Union[str, UUID]`. The `id` of the `SendEmailResult` that `send` returned. Required. |
 
 **Returns:**
 
@@ -3683,14 +3889,14 @@ Pass exactly one form. The template form names a template made in PostHog with `
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `to` |  | One recipient email address. |  |
-| `template_id` |  | The UUID of a template made transactional in PostHog. |  |
-| `template_data` |  | Values for the template's `{{ variables.* }}` placeholders. Values are encoded the way capture encodes properties. |  |
-| `distinct_id` |  | The recipient's distinct ID in your product. The email's events go to this person. Without it, they go to a person whose distinct ID is the email address. |  |
-| `idempotency_key` |  | 1 to 255 visible ASCII characters. A send with a key that PostHog has already accepted queues nothing and returns the first send's result. Without it, the client makes a key that covers its own retries. Pass a key derived from what the email is for, such as `welcome:user_123`, to cover retries outside this call, too. |  |
-| `max_retries` |  | Overrides the client's maximum number of retries for this send. `0` turns retries off. |  |
+| Name | Description |
+| --- | --- |
+| `to` | One recipient email address. |
+| `template_id` | The UUID of a template made transactional in PostHog. |
+| `template_data` | Values for the template's `{{ variables.* }}` placeholders. Values are encoded the way capture encodes properties. |
+| `distinct_id` | The recipient's distinct ID in your product. The email's events go to this person. Without it, they go to a person whose distinct ID is the email address. |
+| `idempotency_key` | 1 to 255 visible ASCII characters. A send with a key that PostHog has already accepted queues nothing and returns the first send's result. Without it, the client makes a key that covers its own retries. Pass a key derived from what the email is for, such as `welcome:user_123`, to cover retries outside this call, too. |
+| `max_retries` | Overrides the client's maximum number of retries for this send. `0` turns retries off. |
 
 **Returns:**
 
@@ -3852,14 +4058,14 @@ Optional arguments for the set method.
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `distinct_id` |  | Unique identifier for the user to set properties on. If not set, the context distinct\_id is used, if available, otherwise this function does nothing. Setting context-level distinct\_id's is recommended. |  |
-| `properties` |  | Dictionary of properties to set on the person |  |
-| `timestamp` |  | When the properties were set (defaults to current time). UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |  |
-| `uuid` |  | Unique identifier for this operation. If not provided, one is generated. This UUID is returned, so you can correlate it with actions in your app. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |  |
-| `disable_geoip` |  | Whether to disable GeoIP lookup for this operation. Defaults to False. |  |
-| `options` |  | Capture options for this event, sent as given. See `OptionalCaptureArgs`. `process_person_profile` is `True` unless this call sets it. |  |
+| Name | Description |
+| --- | --- |
+| `distinct_id` | Unique identifier for the user to set properties on. If not set, the context distinct\_id is used, if available, otherwise this function does nothing. Setting context-level distinct\_id's is recommended. |
+| `properties` | Dictionary of properties to set on the person |
+| `timestamp` | When the properties were set (defaults to current time). UTC is preferred; non-UTC datetimes and parseable ISO timestamp strings are converted to UTC. |
+| `uuid` | Unique identifier for this operation. If not provided, one is generated. This UUID is returned, so you can correlate it with actions in your app. If provided, it must be a valid UUID string or uuid.UUID instance; invalid values are ignored and replaced with a newly generated UUID. |
+| `disable_geoip` | Whether to disable GeoIP lookup for this operation. Defaults to False. |
+| `options` | Capture options for this event, sent as given. See `OptionalCaptureArgs`. `process_person_profile` is `True` unless this call sets it. |
 
 **Attributes:**
 
@@ -3922,24 +4128,24 @@ A PostHog version that doesn't take a field yet, such as `cc`, refuses the send 
 
 **Parameters:**
 
-| Name | Type | Description | Default |
-| --- | --- | --- | --- |
-| `to` |  | One recipient email address. |  |
-| `template_key` |  | Names the email, so its metrics, logs and status group under it. Letters, digits, `-` and `_`, at most 400. |  |
-| `subject` |  | The subject line. |  |
-| `html` |  | The HTML body. Give `html`, `text` or both. |  |
-| `text` |  | The plain-text body. Without it, PostHog derives it from `html`. HTML with no text in it, such as a single image, goes out without a plain-text part. |  |
-| `from_` |  | A verified sender, such as `"Acme <hello@example.com>"`. |  |
-| `reply_to` |  | One address or a list of addresses. An empty list sends no reply-to. |  |
-| `cc` |  | One address or a list of addresses that get a visible copy, at most 10. |  |
-| `bcc` |  | One address or a list of addresses that get a hidden copy, at most 10. |  |
-| `attachments` |  | Files sent with the email: at most 10 files and 40 MB per message after Base64 encoding, about 29 MB of files. The client checks both before any request. It uploads each file that PostHog doesn't hold yet, then sends the email. A file the client can't send raises `EmailError` with `code` `invalid_attachment`. |  |
-| `capture_engagement` |  | Deprecated, use `tracking={"engagement": False}`. It keeps working, but PostHog refuses a send that sets both `capture_engagement` and `tracking`. Captures the email's engagement events as events of the recipient. Defaults to `True`. A project whose admin turned engagement capture off captures nothing, whatever the send asks. A template made in PostHog follows the project's setting, so the template form doesn't take it. |  |
-| `sensitive` |  | Marks the email as sensitive, such as one that carries login links, reset tokens or codes. A sensitive email keeps its links as they are unless `tracking` turns clicks on, leaves its subject off engagement events, and keeps its content out of PostHog's logs. Without it, a send whose `template_key` matches a template saved in PostHog follows that template's setting, and any other send is sensitive. The template form doesn't take it. |  |
-| `tracking` |  | What PostHog tracks for this email. Without it, PostHog counts opens with its open pixel, captures engagement events, and counts clicks only when the email isn't sensitive. `True` turns on opens, clicks and engagement events. `False` turns off all tracking, including kinds PostHog adds later: PostHog can't count the email's opens or clicks, and captures no engagement events. An `EmailTracking` dict turns each kind on or off, and a key you leave out keeps its default. Turn clicks on for a sensitive email only when its links are safe to send through PostHog's click tracking. The template form doesn't take it. |  |
-| `distinct_id` |  | The recipient's distinct ID in your product. |  |
-| `idempotency_key` |  | 1 to 255 visible ASCII characters. Template sends and code sends share one set of keys: a key already used for another email, or for a `template_id` send, raises `idempotency_key_reused`. A retry with the same key returns the first send's result, also when its workflow was paused since. |  |
-| `max_retries` |  | Overrides the client's maximum number of retries for this send. `0` turns retries off. |  |
+| Name | Description |
+| --- | --- |
+| `to` | One recipient email address. |
+| `template_key` | Names the email, so its metrics, logs and status group under it. Letters, digits, `-` and `_`, at most 400. |
+| `subject` | The subject line. |
+| `html` | The HTML body. Give `html`, `text` or both. |
+| `text` | The plain-text body. Without it, PostHog derives it from `html`. HTML with no text in it, such as a single image, goes out without a plain-text part. |
+| `from_` | A verified sender, such as `"Acme <hello@example.com>"`. |
+| `reply_to` | One address or a list of addresses. An empty list sends no reply-to. |
+| `cc` | One address or a list of addresses that get a visible copy, at most 10. |
+| `bcc` | One address or a list of addresses that get a hidden copy, at most 10. |
+| `attachments` | Files sent with the email: at most 10 files and 40 MB per message after Base64 encoding, about 29 MB of files. The client checks both before any request. It uploads each file that PostHog doesn't hold yet, then sends the email. A file the client can't send raises `EmailError` with `code` `invalid_attachment`. |
+| `capture_engagement` | Deprecated, use `tracking={"engagement": False}`. It keeps working, but PostHog refuses a send that sets both `capture_engagement` and `tracking`. Captures the email's engagement events as events of the recipient. Defaults to `True`. A project whose admin turned engagement capture off captures nothing, whatever the send asks. A template made in PostHog follows the project's setting, so the template form doesn't take it. |
+| `sensitive` | Marks the email as sensitive, such as one that carries login links, reset tokens or codes. A sensitive email keeps its links as they are unless `tracking` turns clicks on, leaves its subject off engagement events, and keeps its content out of PostHog's logs. Without it, a send whose `template_key` matches a template saved in PostHog follows that template's setting, and any other send is sensitive. The template form doesn't take it. |
+| `tracking` | What PostHog tracks for this email. Without it, PostHog counts opens with its open pixel, captures engagement events, and counts clicks only when the email isn't sensitive. `True` turns on opens, clicks and engagement events. `False` turns off all tracking, including kinds PostHog adds later: PostHog can't count the email's opens or clicks, and captures no engagement events. An `EmailTracking` dict turns each kind on or off, and a key you leave out keeps its default. Turn clicks on for a sensitive email only when its links are safe to send through PostHog's click tracking. The template form doesn't take it. |
+| `distinct_id` | The recipient's distinct ID in your product. |
+| `idempotency_key` | 1 to 255 visible ASCII characters. Template sends and code sends share one set of keys: a key already used for another email, or for a `template_id` send, raises `idempotency_key_reused`. A retry with the same key returns the first send's result, also when its workflow was paused since. |
+| `max_retries` | Overrides the client's maximum number of retries for this send. `0` turns retries off. |
 
 **Attributes:**
 

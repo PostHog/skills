@@ -28,236 +28,220 @@ Run this command in your project directory to add PostHog to your React Native p
 
 Or set it up manually by following the rest of this guide.
 
-1.  1
+## Install the package
 
-    ## Install the package
+Required
 
-    Required
+Install the PostHog React Native library and its dependencies:
 
-    Install the PostHog React Native library and its dependencies:
+### Expo
 
-    ### Expo
+```bash
+npx expo install posthog-react-native expo-file-system expo-application expo-device expo-localization
+```
 
-    ```bash
-    npx expo install posthog-react-native expo-file-system expo-application expo-device expo-localization
-    ```
+### yarn
 
-    ### yarn
+```bash
+yarn add posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
 
-    ```bash
-    yarn add posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
-    
-    # for iOS
-    cd ios && pod install
-    ```
+# for iOS
+cd ios && pod install
+```
 
-    ### npm
+### npm
 
-    ```bash
-    npm i -s posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
-    
-    # for iOS
-    cd ios && pod install
-    ```
+```bash
+npm i -s posthog-react-native @react-native-async-storage/async-storage react-native-device-info react-native-localize
 
-2.  2
+# for iOS
+cd ios && pod install
+```
 
-    ## Configure PostHog
+## Configure PostHog
 
-    Required
+Required
 
-    PostHog is most easily used via the `PostHogProvider` component. Wrap your app with the provider:
+PostHog is most easily used via the `PostHogProvider` component. Wrap your app with the provider:
 
-    App.tsx
+App.tsx
 
-    ```jsx
-    import { PostHogProvider } from 'posthog-react-native'
-    
-    export function MyApp() {
-        return (
-            <PostHogProvider
-                apiKey="<ph_project_token>"
-                options={{
-                    host: "https://us.i.posthog.com",
-                }}
-            >
-                <RestOfApp />
-            </PostHogProvider>
-        )
-    }
-    ```
+```jsx
+import { PostHogProvider } from 'posthog-react-native'
 
-3.  3
-
-    ## Send events
-
-    Recommended
-
-    Once installed, PostHog will automatically start capturing events. You can also manually send events using the `usePostHog` hook:
-
-    Component.tsx
-
-    ```jsx
-    import { usePostHog } from 'posthog-react-native'
-    
-    function MyComponent() {
-        const posthog = usePostHog()
-    
-        const handlePress = () => {
-            posthog.capture('button_pressed', {
-                button_name: 'signup'
-            })
-        }
-    
-        return <Button onPress={handlePress} title="Sign Up" />
-    }
-    ```
-
-4.  4
-
-    ## Set up exception autocapture
-
-    Recommended
-
-    **Client-side configuration only**
-
-    Support for remote configuration in the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) requires SDK version 4.35.0 or higher.
-
-    You can autocapture exceptions by configuring the `errorTracking` when setting up PostHog:
-
-    React Native
-
-    ```jsx
-    export const posthog = new PostHog('<ph_project_token>', {
-      errorTracking: {
-        autocapture: {
-          uncaughtExceptions: true,
-          unhandledRejections: true,
-          console: ['error', 'warn'],
-          nativeCrashes: true, // native iOS/Android crashes (see below)
-        },
-      },
-    })
-    ```
-
-    **Configuration options:**
-
-    | Option | Description |
-    | --- | --- |
-    | `uncaughtExceptions` | Captures Uncaught exceptions (`ReactNativeGlobal.ErrorUtils.setGlobalHandler`) |
-    | `unhandledRejections` | Captures Unhandled rejections (`ReactNativeGlobal.onunhandledrejection`) |
-    | `console` | Captures console logs as errors according to the reported `LogLevel` |
-    | `nativeCrashes` | Captures native iOS/Android crashes. Requires `@posthog/react-native-plugin` and uploaded native symbols (see below) |
-
-    **Capturing native crashes**
-
-    `nativeCrashes` captures native iOS and Android crashes that the JavaScript layer can't see. Beyond the config above, it needs:
-
-    1.  The optional native plugin installed — `npx expo install @posthog/react-native-plugin@2` (Expo) or `npm i @posthog/react-native-plugin@2` (bare React Native). If it's missing, native capture is a no-op and your JS-level autocapture is unaffected.
-    2.  Your project's **Enable exception autocapture** setting enabled in [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) — the same server-side setting that gates JavaScript autocapture.
-    3.  Native debug symbols uploaded at build time, so crash stack traces are readable. See [native crash symbolication](https://posthog.com/docs/error-tracking/upload-source-maps/react-native.md#native-crash-symbolication).
-
-5.  5
-
-    ## Set up error boundaries
-
-    Optional
-
-    You can use the `PostHogErrorBoundary` component to capture rendering errors thrown by components:
-
-    React Native
-
-    ```jsx
-    import { PostHogProvider, PostHogErrorBoundary } from 'posthog-react-native'
-    import { View, Text } from 'react-native'
-    
-    const App = () => {
-      return (
-        <PostHogProvider apiKey="<ph_project_token>">
-          <PostHogErrorBoundary
-            fallback={YourFallbackComponent}
-            additionalProperties={{ screen: "home" }}
-          >
-            <YourApp />
-          </PostHogErrorBoundary>
+export function MyApp() {
+    return (
+        <PostHogProvider
+            apiKey="<ph_project_token>"
+            options={{
+                host: "https://us.i.posthog.com",
+            }}
+        >
+            <RestOfApp />
         </PostHogProvider>
-      )
+    )
+}
+```
+
+## Send events
+
+Recommended
+
+Once installed, PostHog will automatically start capturing events. You can also manually send events using the `usePostHog` hook:
+
+Component.tsx
+
+```jsx
+import { usePostHog } from 'posthog-react-native'
+
+function MyComponent() {
+    const posthog = usePostHog()
+
+    const handlePress = () => {
+        posthog.capture('button_pressed', {
+            button_name: 'signup'
+        })
     }
-    
-    const YourFallbackComponent = ({ error, componentStack }) => {
-      return (
-        <View>
-          <Text>Something went wrong!</Text>
-          <Text>{error instanceof Error ? error.message : String(error)}</Text>
-        </View>
-      )
-    }
-    ```
 
-    **Duplicate errors with console capture**
+    return <Button onPress={handlePress} title="Sign Up" />
+}
+```
 
-    If you have both `PostHogErrorBoundary` and `console` capture enabled in your `errorTracking` config, render errors will be captured twice. This is because React logs all errors to the console by default. To avoid this, set `console: []` on `errorTracking.autocapture` (for example, `errorTracking: { autocapture: { console: [] } }`) when using `PostHogErrorBoundary`.
+## Set up exception autocapture
 
-    **Dev mode behavior**
+Recommended
 
-    In development mode, React propagates all errors to the global error handler even when they are caught by an error boundary. This means you may see errors reported twice in dev builds. This is expected React behavior and does not occur in production builds.
+**Client-side configuration only**
 
-6.  6
+Support for remote configuration in the [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) requires SDK version 4.35.0 or higher.
 
-    ## Manually capture exceptions
+You can autocapture exceptions by configuring the `errorTracking` when setting up PostHog:
 
-    Optional
+React Native
 
-    You can manually capture exceptions using the `captureException` method:
+```jsx
+export const posthog = new PostHog('<ph_project_token>', {
+  errorTracking: {
+    autocapture: {
+      uncaughtExceptions: true,
+      unhandledRejections: true,
+      console: ['error', 'warn'],
+      nativeCrashes: true, // native iOS/Android crashes (see below)
+    },
+  },
+})
+```
 
-    React Native
+**Configuration options:**
 
-    ```jsx
-    try {
-      // Your awesome code that may throw
-      someRiskyOperation();
-    } catch (error) {
-      posthog.captureException(error)
-    }
-    ```
+| Option | Description |
+| --- | --- |
+| `uncaughtExceptions` | Captures Uncaught exceptions (`ReactNativeGlobal.ErrorUtils.setGlobalHandler`) |
+| `unhandledRejections` | Captures Unhandled rejections (`ReactNativeGlobal.onunhandledrejection`) |
+| `console` | Captures console logs as errors according to the reported `LogLevel` |
+| `nativeCrashes` | Captures native iOS/Android crashes. Requires `@posthog/react-native-plugin` and uploaded native symbols (see below) |
 
-    This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
+**Capturing native crashes**
 
-7.  7
+`nativeCrashes` captures native iOS and Android crashes that the JavaScript layer can't see. Beyond the config above, it needs:
 
-    ## Future features
+1.  The optional native plugin installed — `npx expo install @posthog/react-native-plugin@2` (Expo) or `npm i @posthog/react-native-plugin@2` (bare React Native). If it's missing, native capture is a no-op and your JS-level autocapture is unaffected.
+2.  Your project's **Enable exception autocapture** setting enabled in [error tracking settings](https://app.posthog.com/settings/project-error-tracking#exception-autocapture) — the same server-side setting that gates JavaScript autocapture.
+3.  Native debug symbols uploaded at build time, so crash stack traces are readable. See [native crash symbolication](https://posthog.com/docs/error-tracking/upload-source-maps/react-native.md#native-crash-symbolication).
 
-    Optional
+## Set up error boundaries
 
-    We currently don't support the following features:
+Optional
 
-    -   No automatic source map uploads on React Native web
+You can use the `PostHogErrorBoundary` component to capture rendering errors thrown by components:
 
-    This will be added in a future release. We recommend you stay up to date with the latest version of the PostHog React Native SDK.
+React Native
 
-8.  ## Verify error tracking
+```jsx
+import { PostHogProvider, PostHogErrorBoundary } from 'posthog-react-native'
+import { View, Text } from 'react-native'
 
-    Recommended
+const App = () => {
+  return (
+    <PostHogProvider apiKey="<ph_project_token>">
+      <PostHogErrorBoundary
+        fallback={YourFallbackComponent}
+        additionalProperties={{ screen: "home" }}
+      >
+        <YourApp />
+      </PostHogErrorBoundary>
+    </PostHogProvider>
+  )
+}
 
-    *Confirm events are being sent to PostHog*
+const YourFallbackComponent = ({ error, componentStack }) => {
+  return (
+    <View>
+      <Text>Something went wrong!</Text>
+      <Text>{error instanceof Error ? error.message : String(error)}</Text>
+    </View>
+  )
+}
+```
 
-    Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+**Duplicate errors with console capture**
 
-    ![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+If you have both `PostHogErrorBoundary` and `console` capture enabled in your `errorTracking` config, render errors will be captured twice. This is because React logs all errors to the console by default. To avoid this, set `console: []` on `errorTracking.autocapture` (for example, `errorTracking: { autocapture: { console: [] } }`) when using `PostHogErrorBoundary`.
 
-    [Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+**Dev mode behavior**
 
-9.  8
+In development mode, React propagates all errors to the global error handler even when they are caught by an error boundary. This means you may see errors reported twice in dev builds. This is expected React behavior and does not occur in production builds.
 
-    ## Upload source maps & native symbols
+## Manually capture exceptions
 
-    Required
+Optional
 
-    Great, you're capturing exceptions! The next step is to upload source maps (for JavaScript stack traces) and native symbols (for native iOS/Android crash symbolication) so PostHog can generate accurate stack traces.
+You can manually capture exceptions using the `captureException` method:
 
-    Let's continue to the next section.
+React Native
 
-    [Upload source maps & native symbols](https://posthog.com/docs/error-tracking/upload-source-maps/react-native.md)
+```jsx
+try {
+  // Your awesome code that may throw
+  someRiskyOperation();
+} catch (error) {
+  posthog.captureException(error)
+}
+```
+
+This is helpful if you've built your own error handling logic or want to capture exceptions that are handled by your application code.
+
+## Future features
+
+Optional
+
+We currently don't support the following features:
+
+-   No automatic source map uploads on React Native web
+
+This will be added in a future release. We recommend you stay up to date with the latest version of the PostHog React Native SDK.
+
+## Verify error tracking
+
+Recommended
+
+*Confirm events are being sent to PostHog*
+
+Before proceeding, let's make sure exception events are being captured and sent to PostHog. You should see events appear in the activity feed.
+
+![Activity feed with events](https://res.cloudinary.com/dmukukwp6/image/upload/SCR_20250729_ouxl_f788dd8cd2.png)
+
+[Check for exceptions in PostHog](https://app.posthog.com/activity/explore)
+
+## Upload source maps & native symbols
+
+Required
+
+Great, you're capturing exceptions! The next step is to upload source maps (for JavaScript stack traces) and native symbols (for native iOS/Android crash symbolication) so PostHog can generate accurate stack traces.
+
+Let's continue to the next section.
+
+[Upload source maps & native symbols](https://posthog.com/docs/error-tracking/upload-source-maps/react-native.md)
 
 ## iOS dependency resolution for native crash capture
 

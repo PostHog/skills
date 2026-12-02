@@ -15,144 +15,134 @@ Canonical URL: https://posthog.com/docs/logs/installation/go
 - [Test your setup](#test-your-setup)
 - [Next steps](#next-steps)
 
-1.  1
+## Install OpenTelemetry packages
 
-    ## Install OpenTelemetry packages
+Required
 
-    Required
+```bash
+go get go.opentelemetry.io/otel/sdk/log
+go get go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp
+```
 
-    ```bash
-    go get go.opentelemetry.io/otel/sdk/log
-    go get go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp
-    ```
+## Get your project token
 
-2.  2
+Required
 
-    ## Get your project token
+You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
 
-    Required
+> **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
 
-    You'll need your PostHog project token to authenticate log requests. This is the same key you use for capturing events and exceptions with the PostHog SDK.
+You can find your project token in [Project Settings](https://app.posthog.com/project/settings).
 
-    > **Important:** Use your **project token** which starts with `phc_`. Do **not** use a personal API key (which starts with `phx_`).
+## Configure the SDK
 
-    You can find your project token in [Project Settings](https://app.posthog.com/project/settings).
+Required
 
-3.  3
+Set up the OpenTelemetry SDK to send logs to PostHog.
 
-    ## Configure the SDK
+```go
+package main
 
-    Required
+import (
+    "os"
+    "context"
+    "log"
+    "log/slog"
 
-    Set up the OpenTelemetry SDK to send logs to PostHog.
+    "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
+    "go.opentelemetry.io/otel/exporters/stdout/stdoutlog"
+    "go.opentelemetry.io/contrib/bridges/otelslog"
+    otellog "go.opentelemetry.io/otel/sdk/log"
+    "go.opentelemetry.io/otel/log/global"
+)
 
-    ```go
-    package main
-    
-    import (
-        "os"
-        "context"
-        "log"
-        "log/slog"
-    
-        "go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
-        "go.opentelemetry.io/otel/exporters/stdout/stdoutlog"
-        "go.opentelemetry.io/contrib/bridges/otelslog"
-        otellog "go.opentelemetry.io/otel/sdk/log"
-        "go.opentelemetry.io/otel/log/global"
+func main() {
+    ctx := context.Background()
+
+    // Create OTLP HTTP exporter
+    exporter, err := otlploghttp.New(ctx,
+        otlploghttp.WithEndpoint("us.i.posthog.com"),
+        otlploghttp.WithURLPath("/i/v1/logs"),
+        otlploghttp.WithHeaders(map[string]string{
+            "Authorization": "Bearer <ph_project_token>",
+        }),
     )
-    
-    func main() {
-        ctx := context.Background()
-    
-        // Create OTLP HTTP exporter
-        exporter, err := otlploghttp.New(ctx,
-            otlploghttp.WithEndpoint("us.i.posthog.com"),
-            otlploghttp.WithURLPath("/i/v1/logs"),
-            otlploghttp.WithHeaders(map[string]string{
-                "Authorization": "Bearer <ph_project_token>",
-            }),
-        )
-        if err != nil {
-            panic(err)
-        }
-    
-        // you could also set this outside your application
-        os.Setenv("OTEL_SERVICE_NAME", "my-service")
-    
-        stdoutExporter, _ := stdoutlog.New()
-    
-        // Create logger provider
-        loggerProvider := otellog.NewLoggerProvider(
-            otellog.WithProcessor(otellog.NewBatchProcessor(exporter)),
-            // optional, also log to stdout
-            otellog.WithProcessor(otellog.NewSimpleProcessor(stdoutExporter)),
-        )
-        defer func() {
-            loggerProvider.Shutdown(context.Background())
-        }()
-    
-        global.SetLoggerProvider(loggerProvider)
-        slog.SetDefault(otelslog.NewLogger(""))
-    
-        log.Println("this is a log line")
+    if err != nil {
+        panic(err)
     }
-    ```
 
-    Alternatively, you can pass the API key as a query parameter by modifying the URL path:
+    // you could also set this outside your application
+    os.Setenv("OTEL_SERVICE_NAME", "my-service")
 
-    ```go
-    otlploghttp.WithURLPath("/i/v1/logs?token=<ph_project_token>")
-    ```
+    stdoutExporter, _ := stdoutlog.New()
 
-4.  4
-
-    ## Use OpenTelemetry logging
-
-    Required
-
-    Now you can start logging with OpenTelemetry:
-
-    ```go
-    import (
-        "go.opentelemetry.io/otel/log"
+    // Create logger provider
+    loggerProvider := otellog.NewLoggerProvider(
+        otellog.WithProcessor(otellog.NewBatchProcessor(exporter)),
+        // optional, also log to stdout
+        otellog.WithProcessor(otellog.NewSimpleProcessor(stdoutExporter)),
     )
-    
-    logger := otel.GetLoggerProvider().Logger("my-app")
-    
-    logger.Info(ctx, "User action",
-        log.String("userId", "123"),
-        log.String("action", "login"),
-    )
-    ```
+    defer func() {
+        loggerProvider.Shutdown(context.Background())
+    }()
 
-5.  5
+    global.SetLoggerProvider(loggerProvider)
+    slog.SetDefault(otelslog.NewLogger(""))
 
-    ## Test your setup
+    log.Println("this is a log line")
+}
+```
 
-    Recommended
+Alternatively, you can pass the API key as a query parameter by modifying the URL path:
 
-    Once everything is configured, test that logs are flowing into PostHog:
+```go
+otlploghttp.WithURLPath("/i/v1/logs?token=<ph_project_token>")
+```
 
-    1.  Send a test log from your application
-    2.  Check the PostHog Logs interface for your log entries
-    3.  Verify the logs appear in your project
+## Use OpenTelemetry logging
 
-    [View your logs in PostHog](https://app.posthog.com/logs)
+Required
 
-7.  ## Next steps
+Now you can start logging with OpenTelemetry:
 
-    Checkpoint
+```go
+import (
+    "go.opentelemetry.io/otel/log"
+)
 
-    *What you can do with your logs*
+logger := otel.GetLoggerProvider().Logger("my-app")
 
-    | Action | Description |
-    | --- | --- |
-    | **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
-    | **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
-    | **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
-    | **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
-    | **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
-    | **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+logger.Info(ctx, "User action",
+    log.String("userId", "123"),
+    log.String("action", "login"),
+)
+```
 
-    [Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)
+## Test your setup
+
+Recommended
+
+Once everything is configured, test that logs are flowing into PostHog:
+
+1.  Send a test log from your application
+2.  Check the PostHog Logs interface for your log entries
+3.  Verify the logs appear in your project
+
+[View your logs in PostHog](https://app.posthog.com/logs)
+
+## Next steps
+
+Checkpoint
+
+*What you can do with your logs*
+
+| Action | Description |
+| --- | --- |
+| **[Why you need logs](https://posthog.com/docs/logs/basics.md)** | What logs show you that nothing else does |
+| **[Search logs](https://posthog.com/docs/logs/search.md)** | Use the search interface to find specific log entries |
+| **Filter by level** | Filter by `INFO`, `WARN`, `ERROR`, etc. |
+| **[Link session replay](https://posthog.com/docs/logs/link-session-replay.md)** | Connect logs to users and session replays by passing `posthogDistinctId` and `sessionId` |
+| **[Link logs to a person](https://posthog.com/docs/logs/link-person.md)** | Surface every log emitted on behalf of a user on their PostHog person profile |
+| **[Logging best practices](https://posthog.com/docs/logs/best-practices.md)** | Learn what to log, how to structure logs, and patterns that make logs useful in production |
+
+[Troubleshoot common issues](https://posthog.com/docs/logs/troubleshooting.md)

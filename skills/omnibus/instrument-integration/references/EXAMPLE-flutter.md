@@ -9,28 +9,28 @@ Path: example-apps/flutter
 
 # PostHog Flutter example
 
-A [Flutter](https://flutter.dev/) example app demonstrating PostHog integration with product analytics, user identification, screen tracking, and error tracking across Android, iOS, Web, and macOS — the platforms the [posthog_flutter](https://pub.dev/packages/posthog_flutter) SDK supports.
+A [Flutter](https://flutter.dev/) example app demonstrating PostHog integration with product analytics, user identification, screen tracking, and error tracking across Android, iOS, Web, and macOS, the platforms the [posthog_flutter](https://pub.dev/packages/posthog_flutter) SDK supports.
 
 ## Features
 
 - **Product analytics**: Track user events and behaviors with `Posthog().capture()`
 - **Screen tracking**: Automatic `$screen` events for named routes via `PosthogObserver`
 - **Error tracking**: Manual `captureException()` plus autocapture of uncaught Flutter errors
-- **User authentication**: Demo login flow with PostHog `identify()`/`reset()`
+- **User authentication**: Demo login flow with stable UUIDv4 `identify()` and `reset()`
 - **Manual SDK setup**: Dart-side configuration with native auto-init disabled (required for session replay and surveys)
 
 **Flutter Web initializes separately.** `Posthog().setup()` is a no-op on web, so
 an app that ships a `web/` target needs the posthog-js snippet in `web/index.html`
-as well — a Dart-side setup alone leaves web builds capturing nothing. See
+as well, since a Dart-side setup alone leaves web builds capturing nothing. See
 `web/index.html` in this example.
 
 ## Prerequisites
 
-1. **Flutter SDK 3.41+** (3.44+ enables Swift Package Manager by default) — follow the [install guide](https://docs.flutter.dev/get-started/install) for your OS, then verify with:
+1. **Flutter SDK 3.41+** (3.44+ enables Swift Package Manager by default). Follow the [install guide](https://docs.flutter.dev/get-started/install) for your OS, then verify with:
    ```bash
    flutter doctor
    ```
-2. **For iOS/macOS**: a Mac with Xcode 26+ (`posthog_flutter` 6.x installs via Swift Package Manager only and has no CocoaPods podspec)
+2. **For iOS and macOS**: a Mac with Xcode 26+ (`posthog_flutter` 6.x installs via Swift Package Manager only and has no CocoaPods podspec)
 3. **For Android**: Android Studio with an emulator or a connected device
 4. **For Web**: Chrome
 
@@ -43,34 +43,34 @@ flutter create --platforms=android,ios,web,macos .
 flutter pub get
 ```
 
-Binary launcher/app icons are deliberately not committed. The `flutter create` step regenerates them — it only adds missing files and never overwrites the committed configs.
+Binary launcher and app icons are not committed. The `flutter create` step regenerates them without overwriting committed configs.
 
 ### 2. Configure your PostHog project token
 
 Get your project token from your [PostHog project settings](https://app.posthog.com/settings/project).
 
-For **Android, iOS, and macOS**, the token is embedded at build time via `--dart-define` (no file to edit):
+For **Android, iOS, and macOS**, pass the token at build time via `--dart-define`:
 
 ```bash
 flutter run \
-  --dart-define=POSTHOG_PROJECT_TOKEN=phc_your_project_token_here \
+  --dart-define=POSTHOG_PROJECT_TOKEN=your_posthog_project_token \
   --dart-define=POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 `POSTHOG_HOST` is optional and defaults to `https://us.i.posthog.com` (use `https://eu.i.posthog.com` for EU Cloud).
 
-For **Web**, edit `web/index.html` and replace `phc_your_project_token_here` in the posthog-js snippet — Flutter Web is initialized by that snippet, not by the Dart config.
+For **Web**, edit `web/index.html` and replace `undefined` on `posthogProjectToken` with your `"phc_..."` project token in the posthog-js snippet. Never pass a placeholder string to `posthog.init`.
 
-> **Note:** The app still runs without a token — analytics are simply disabled (a warning is logged).
+> **Note:** When no token is configured, `setupPostHog()` and `web/index.html` skip SDK initialization and log an error in debug or localhost builds.
 
 ### 3. Run per platform
 
 ```bash
-flutter devices                      # list available targets
+flutter devices
 
-flutter run --dart-define=POSTHOG_PROJECT_TOKEN=phc_...              # default device
-flutter run -d chrome                                                 # Web (token comes from web/index.html)
-flutter run -d macos --dart-define=POSTHOG_PROJECT_TOKEN=phc_...     # macOS
+flutter run --dart-define=POSTHOG_PROJECT_TOKEN=phc_...
+flutter run -d chrome
+flutter run -d macos --dart-define=POSTHOG_PROJECT_TOKEN=phc_...
 ```
 
 ## Project structure
@@ -82,42 +82,53 @@ lib/
 ├── posthog/
 │   └── posthog.dart             # PostHog configuration (manual setup)
 ├── auth/
-│   └── auth_state.dart          # Fake auth with identify()/reset()
+│   └── auth_state.dart          # Demo auth with UUIDv4 identify() and reset()
 └── screens/
-    ├── home_screen.dart         # Home/login screen
+    ├── home_screen.dart         # Home and login screen
     ├── burrito_screen.dart      # Demo feature screen with event capture
     └── profile_screen.dart      # Profile with error tracking demo
 
 test/
-├── mocks.dart                   # FakePosthogPlatform: records identify/capture/
-│                                # screen/captureException calls for assertions
+├── mocks.dart                   # FakePosthogPlatform: records identify, capture,
+│                                # screen, and captureException calls for assertions
 ├── posthog/                     # SDK setup config tests
-├── auth/                        # identify()/reset() lifecycle tests
+├── auth/                        # identify() and reset() lifecycle tests
 └── screens/                     # Event capture + error tracking widget tests
 
 android/                         # AUTO_INIT disabled in AndroidManifest.xml
-ios/                             # AUTO_INIT disabled in Runner/Info.plist; iOS 15+ (SwiftPM)
+ios/                             # AUTO_INIT disabled in Runner/Info.plist (iOS 15+, SwiftPM)
 web/                             # posthog-js snippet in index.html
-macos/                           # AUTO_INIT disabled in Runner/Info.plist; macOS 12+ (SwiftPM);
-                                 # network.client entitlement for the app sandbox
+macos/                           # AUTO_INIT disabled in Runner/Info.plist (macOS 12+, SwiftPM)
 ```
 
 ## Key integration points
 
 ### Manual SDK setup (lib/posthog/posthog.dart)
 
-PostHog is configured once in Dart. Manual setup (instead of the native auto-init path) is required for session replay and surveys, so the native layers disable auto-init with `com.posthog.posthog.AUTO_INIT: false`:
+PostHog is configured once in Dart when `POSTHOG_PROJECT_TOKEN` is non-empty. When missing or blank, `setupPostHog()` skips `Posthog().setup(config)` and logs an error in `kDebugMode`:
 
 ```dart
-final config = PostHogConfig(PosthogEnv.projectToken);
-config.host = PosthogEnv.host;
+final trimmedToken = projectToken.trim();
+if (trimmedToken.isEmpty) {
+  if (kDebugMode) {
+    developer.log(
+      'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
+      name: 'PostHog',
+      level: 1000,
+    );
+  }
+  return;
+}
+
+final config = PostHogConfig(trimmedToken);
+config.host = trimmedHost;
 config.debug = kDebugMode;
 config.errorTrackingConfig.captureFlutterErrors = true;
 config.errorTrackingConfig.capturePlatformDispatcherErrors = true;
 await Posthog().setup(config);
 ```
 
-On Flutter Web, `setup()` is a no-op — the posthog-js snippet in `web/index.html` initializes the SDK instead.
+On Flutter Web, `setup()` is a no-op, and the posthog-js snippet in `web/index.html` initializes the SDK when `posthogProjectToken` is configured.
 
 ### Screen tracking (lib/main.dart)
 
@@ -136,22 +147,31 @@ MaterialApp(
 
 ### User identification (lib/auth/auth_state.dart)
 
-Identify users as soon as they log in; person data goes in `userProperties` (`$set`) / `userPropertiesSetOnce` (`$set_once`), not event properties. Call `reset()` on logout:
+Identify users with a stable UUID (`resolvedUserId`), never a username or email. Put person data in `userProperties` (`$set`) and `userPropertiesSetOnce` (`$set_once`), not event properties, and call `reset()` when logging out of an authenticated session:
 
 ```dart
 await Posthog().identify(
-  userId: username, // in a real app, use your database user ID here
-  userProperties: {'username': username},
+  userId: resolvedUserId,
+  userProperties: {'username': trimmedUsername},
   userPropertiesSetOnce: {'first_login_date': DateTime.now().toIso8601String()},
 );
 
-// on logout
+await Posthog().capture(
+  eventName: 'user_logged_in',
+  properties: {
+    'login_method': 'demo_form',
+    'is_new_user': isNewUser,
+  },
+);
+
+// On logout from an authenticated session, capture before reset
+await Posthog().capture(eventName: 'user_logged_out');
 await Posthog().reset();
 ```
 
 ### Event capture (lib/screens/burrito_screen.dart)
 
-Capture custom events with properties. We recommend a `[object] [verb]` format for event names:
+Capture custom events with non-PII properties:
 
 ```dart
 await Posthog().capture(
@@ -193,12 +213,7 @@ On the web build, ad blockers often drop requests sent to PostHog's own domain. 
 flutter test
 ```
 
-The tests show how to verify a PostHog integration without a network or a
-device. `test/mocks.dart` installs a fake `PosthogFlutterPlatformInterface`
-that records every `identify`, `capture`, `screen`, `reset`, and
-`captureException` call, so tests assert on exactly what would be sent to
-PostHog. The fake must `extend` the platform interface (not `implement` it) —
-`PlatformInterface.verifyToken` rejects generated mockito/mocktail mocks.
+The tests verify the PostHog integration without a network or a device. `test/mocks.dart` installs a fake `PosthogFlutterPlatformInterface` that records every `identify`, `capture`, `screen`, `reset`, and `captureException` call so tests assert on what would be sent to PostHog. The fake extends the platform interface rather than implementing it because `PlatformInterface.verifyToken` rejects generated mocks.
 
 ## Learn more
 
@@ -968,14 +983,15 @@ class RunnerTests: XCTestCase {
 ## lib/auth/auth_state.dart
 
 ```dart
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 
-/// Fake in-memory authentication demonstrating PostHog user identification.
+/// In-memory demo authentication demonstrating PostHog user identification.
 ///
-/// This is intentionally not production grade — there is no password and no
-/// persistence. It exists to show where `identify()` and `reset()` belong in
-/// a real login flow.
+/// Each username maps to a stable UUIDv4 so `identify()` always receives a
+/// non-PII user ID while the username is sent in `userProperties`.
 ///
 /// @see https://posthog.com/docs/libraries/flutter#identifying-users
 class AuthState extends ChangeNotifier {
@@ -989,28 +1005,54 @@ class AuthState extends ChangeNotifier {
   @visibleForTesting
   static set instance(AuthState value) => _instance = value;
 
+  final Map<String, String> _userIdsByUsername = {};
+  String? _userId;
   String? _username;
   int _burritoConsiderations = 0;
 
+  String? get userId => _userId;
   String? get username => _username;
-  bool get isLoggedIn => _username != null;
+  bool get isLoggedIn => _userId != null && _username != null;
   int get burritoConsiderations => _burritoConsiderations;
 
+  static String _generateUuidV4() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+    String hex(int start, int end) => bytes
+        .sublist(start, end)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+
+    return '${hex(0, 4)}-${hex(4, 6)}-${hex(6, 8)}-${hex(8, 10)}-${hex(10, 16)}';
+  }
+
   Future<void> logIn(String username) async {
-    _username = username;
+    final trimmedUsername = username.trim();
+    // Reject empty usernames before updating state or calling identify and capture,
+    // rather than falling back to a shared placeholder identity.
+    if (trimmedUsername.isEmpty) {
+      return;
+    }
+
+    final normalizedKey = trimmedUsername.toLowerCase();
+    final isNewUser = !_userIdsByUsername.containsKey(normalizedKey);
+    final resolvedUserId = _userIdsByUsername.putIfAbsent(
+      normalizedKey,
+      _generateUuidV4,
+    );
+
+    _userId = resolvedUserId;
+    _username = trimmedUsername;
     _burritoConsiderations = 0;
     notifyListeners();
 
-    // Identify the user as soon as they log in. Events captured anonymously
-    // before this point are linked to the user retroactively.
-    // Person data (like the username) belongs in userProperties ($set) and
-    // userPropertiesSetOnce ($set_once), not in event properties.
+    // Identify with a stable UUID and pass the username in userProperties, never as userId.
     await Posthog().identify(
-      // In a real app, use your database user ID here — a stable identifier
-      // that never changes throughout the user's lifecycle.
-      // @see https://posthog.com/docs/product-analytics/identity-resolution#choosing-your-identity-strategy
-      userId: username,
-      userProperties: {'username': username},
+      userId: resolvedUserId,
+      userProperties: {'username': trimmedUsername},
       userPropertiesSetOnce: {
         'first_login_date': DateTime.now().toIso8601String(),
       },
@@ -1018,11 +1060,19 @@ class AuthState extends ChangeNotifier {
 
     await Posthog().capture(
       eventName: 'user_logged_in',
-      properties: {'login_method': 'demo_form'},
+      properties: {
+        'login_method': 'demo_form',
+        'is_new_user': isNewUser,
+      },
     );
   }
 
   Future<void> logOut() async {
+    if (!isLoggedIn) {
+      return;
+    }
+
+    _userId = null;
     _username = null;
     _burritoConsiderations = 0;
     notifyListeners();
@@ -1102,6 +1152,8 @@ class BurritoApp extends StatelessWidget {
 ## lib/posthog/posthog.dart
 
 ```dart
+import 'dart:developer' as developer;
+
 import 'package:flutter/foundation.dart';
 import 'package:posthog_flutter/posthog_flutter.dart';
 
@@ -1109,7 +1161,7 @@ import 'package:posthog_flutter/posthog_flutter.dart';
 ///
 /// ```bash
 /// flutter run \
-///   --dart-define=POSTHOG_PROJECT_TOKEN=phc_your_project_token_here \
+///   --dart-define=POSTHOG_PROJECT_TOKEN=your_posthog_project_token \
 ///   --dart-define=POSTHOG_HOST=https://us.i.posthog.com
 /// ```
 ///
@@ -1124,7 +1176,7 @@ class PosthogEnv {
   );
 }
 
-/// Sets up the PostHog Flutter SDK manually from Dart.
+/// Sets up the PostHog Flutter SDK manually from Dart when configured.
 ///
 /// Manual setup keeps all configuration in one place and is required for
 /// session replay and surveys. Native auto-init is disabled with
@@ -1134,33 +1186,36 @@ class PosthogEnv {
 /// - macos/Runner/Info.plist
 ///
 /// On Flutter Web the SDK is initialized by the posthog-js snippet in
-/// web/index.html instead — the native `setup()` call is a no-op there.
+/// web/index.html instead, because the native `setup()` call is a no-op there.
 ///
-/// The [projectToken] and [host] parameters exist for tests; production code
-/// uses the build-time values from [PosthogEnv].
+/// The [projectToken] and [host] parameters allow tests to pass values directly,
+/// while production builds read from [PosthogEnv].
 ///
 /// @see https://posthog.com/docs/libraries/flutter
 Future<void> setupPostHog({
   String projectToken = PosthogEnv.projectToken,
   String host = PosthogEnv.host,
 }) async {
-  if (projectToken.isEmpty) {
-    debugPrint(
-      'PostHog project token not configured. Analytics will be disabled. '
-      'Run with --dart-define=POSTHOG_PROJECT_TOKEN=phc_... to enable it.',
-    );
+  final trimmedToken = projectToken.trim();
+  // Leave the SDK uninitialized when POSTHOG_PROJECT_TOKEN is missing or blank rather than initializing with an empty key.
+  if (trimmedToken.isEmpty) {
+    if (kDebugMode) {
+      developer.log(
+        'POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured',
+        name: 'PostHog',
+        level: 1000,
+      );
+    }
     return;
   }
 
-  final config = PostHogConfig(projectToken);
-  config.host = host;
+  final trimmedHost =
+      host.trim().isEmpty ? 'https://us.i.posthog.com' : host.trim();
+  final config = PostHogConfig(trimmedToken);
+  config.host = trimmedHost;
 
   // Verbose SDK logging in debug builds
   config.debug = kDebugMode;
-
-  // Application lifecycle events (Application Installed, Application Updated,
-  // Application Opened, Application Backgrounded) are captured by default
-  // (captureApplicationLifecycleEvents, enabled since 5.23.0).
 
   // Error tracking: capture uncaught Flutter framework and platform
   // dispatcher errors as $exception events. Handled errors can be captured
@@ -2842,6 +2897,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../mocks.dart';
 
+final _uuidV4Pattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+
 void main() {
   late FakePosthogPlatform posthog;
 
@@ -2852,16 +2911,30 @@ void main() {
 
   group('AuthState', () {
     group('logIn', () {
-      test('identifies the user with person properties', () async {
+      test('skips blank usernames without touching PostHog', () async {
+        await AuthState.instance.logIn('   ');
+
+        expect(AuthState.instance.isLoggedIn, isFalse);
+        expect(posthog.callOrder, isEmpty);
+      });
+
+      test('identifies the user with a stable UUID and person properties', () async {
         await AuthState.instance.logIn('maria');
 
         final call = posthog.identifyCalls.single;
-        expect(call.userId, 'maria');
+        expect(call.userId, matches(_uuidV4Pattern));
+        expect(call.userId, isNot('maria'));
         expect(call.userProperties, {'username': 'maria'});
         expect(
           call.userPropertiesSetOnce,
           containsPair('first_login_date', isA<String>()),
         );
+
+        final firstUserId = call.userId;
+        await AuthState.instance.logOut();
+        posthog.clear();
+        await AuthState.instance.logIn('maria');
+        expect(posthog.identifyCalls.single.userId, firstUserId);
       });
 
       test('captures the login event after identifying', () async {
@@ -2870,7 +2943,8 @@ void main() {
         final event = posthog.capturedEvents.single;
         expect(event.eventName, 'user_logged_in');
         expect(event.properties, containsPair('login_method', 'demo_form'));
-        // Identify first, so the login event is attributed to the user.
+        expect(event.properties?.containsKey('username'), isFalse);
+        // Identify first so the login event is attributed to the user.
         expect(posthog.callOrder, ['identify', 'capture']);
       });
     });
@@ -2878,7 +2952,7 @@ void main() {
     group('logOut', () {
       setUp(() async {
         await AuthState.instance.logIn('maria');
-        // Discard the PostHog calls made by the logIn arrange step, so
+        // Discard the PostHog calls made by the logIn arrange step so
         // tests only see what the action under test produced.
         posthog.clear();
       });
@@ -2889,8 +2963,8 @@ void main() {
         final event = posthog.capturedEvents.single;
         expect(event.eventName, 'user_logged_out');
         expect(posthog.resetCallCount, 1);
-        // Capture first, so the logout event is still attributed to the
-        // user; reset() clears the identity for the next user.
+        // Capture first so the logout event is still attributed to the
+        // user, then reset() clears the identity for the next user.
         expect(posthog.callOrder, ['capture', 'reset']);
       });
     });
@@ -3285,12 +3359,14 @@ void main() {
       expect(posthog.callOrder, isEmpty);
     });
 
-    testWidgets('signing in identifies the user in PostHog', (tester) async {
+    testWidgets('signing in identifies the user in PostHog with a UUID', (tester) async {
       await tester.pumpApp(const HomeScreen());
 
       await signIn(tester, username: 'maria');
 
-      expect(posthog.identifyCalls.single.userId, 'maria');
+      expect(posthog.identifyCalls.single.userId, AuthState.instance.userId);
+      expect(posthog.identifyCalls.single.userId, isNot('maria'));
+      expect(posthog.identifyCalls.single.userProperties, {'username': 'maria'});
       expect(posthog.capturedEvents.single.eventName, 'user_logged_in');
       expect(find.text('Welcome back, maria!'), findsOneWidget);
     });
@@ -3381,8 +3457,8 @@ void main() {
   <meta name="description" content="PostHog Flutter example app.">
 
   <!--
-    PostHog for Flutter Web is initialized by this posthog-js snippet — the
-    Dart Posthog().setup() call is a no-op on web. Replace the token below
+    PostHog for Flutter Web is initialized by this posthog-js snippet, because
+    the Dart Posthog().setup() call is a no-op on web. Replace undefined below
     with your project token from https://app.posthog.com/settings/project.
     For session replay on Flutter Web, also enable canvas capture in your
     PostHog project settings (Flutter renders into a canvas element).
@@ -3393,11 +3469,19 @@ void main() {
     !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],Object.defineProperty(u,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e}}),Object.defineProperty(u.people,"toString",{configurable:!0,enumerable:!0,writable:!0,value:function(){return u.toString(1)+".people (stub)"}}),o="capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagResult reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
     // POSTHOG_BROWSER_SNIPPET_END
 
-    posthog.init("phc_your_project_token_here", {
-      // Usually 'https://us.i.posthog.com' or 'https://eu.i.posthog.com'
-      api_host: "https://us.i.posthog.com",
-      defaults: "2026-08-30",
-    });
+    // Replace undefined with your "phc_..." project token, and never pass a placeholder string to posthog.init.
+    const posthogProjectToken = undefined;
+    if (posthogProjectToken) {
+      posthog.init(posthogProjectToken, {
+        // Usually 'https://us.i.posthog.com' or 'https://eu.i.posthog.com'
+        api_host: "https://us.i.posthog.com",
+        defaults: "2026-08-30",
+      });
+    } else if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
+      console.error(
+        "POSTHOG_PROJECT_TOKEN variable required by PostHog is missing or un-configured, this causes events to be silently missed. This error stops appearing once POSTHOG_PROJECT_TOKEN is configured"
+      );
+    }
   </script>
 
   <!-- iOS meta tags & icons -->
