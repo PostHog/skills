@@ -96,5 +96,4 @@ A `.skill` file is a ZIP archive of the skill directory. It can be uploaded dire
 
 ## Where skills go
 
-- **Team skills** go in `skills/team/<team>/<skill>/`. Submit them by PR, reviewed by #team-docs-and-wizard.
-- **`skills/omnibus/`** is a generated mirror that `sync-omnibus.yml` overwrites daily. Don't add or edit skills there.
+Team skills go in `skills/team/<team>/<skill>/`. Submit them by PR, reviewed by #team-docs-and-wizard.

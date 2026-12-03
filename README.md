@@ -42,10 +42,6 @@ cp -r skills/team/customer-success/posthog-debugger .claude/skills/posthog-debug
 
 3. Open a PR. After it merges, the Generate Marketplace workflow opens a PR that adds the skill to `.claude-plugin/marketplace.json`. The skill is installable once that PR merges.
 
-## skills/omnibus
-
-`skills/omnibus/` is an internal mirror of PostHog's public skills, copied daily from [context-mill](https://github.com/PostHog/context-mill) and the PostHog [monorepo](https://github.com/PostHog/posthog) by `sync-omnibus.yml`. context-mill's install evals read it. Don't install skills from it or edit it by hand. The PostHog plugin and MCP server serve the current versions.
-
 ## License
 
 MIT License. See [LICENSE](LICENSE).
