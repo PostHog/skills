@@ -1,1 +1,0 @@
-# Cutting costs skills

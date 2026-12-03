@@ -4,13 +4,13 @@
     "name": "PostHog"
   },
   "metadata": {
-    "description": "PostHog skills for Claude Code \u2014 analytics, feature flags, error tracking, and more"
+    "description": "PostHog skills for Claude Code — analytics, feature flags, error tracking, and more"
   },
   "plugins": [
     {
       "name": "impersonation-toolkit",
       "source": "./skills/team/customer-success/impersonation-toolkit",
-      "description": "Run safer impersonation-scoped audits against a customer's PostHog project via Claude Code + the PostHog MCP plugin. Read-only by default; prompts before any mutative MCP call.",
+      "description": "Run impersonation-scoped audits against a customer's PostHog project via Claude Code + the PostHog MCP plugin. Audits are read-only, enforced server-side by PostHog's read-only impersonation. Includes a shell wrapper that sets up a per-account audit folder and a shared permissions template that pre-approves read tools.",
       "keywords": [
         "posthog",
         "impersonation",
@@ -40,25 +40,25 @@
       ]
     },
     {
-      "name": "posthog-inbound-lead",
-      "source": "./skills/team/new-business-sales/posthog-inbound-lead",
-      "description": "Evaluate and respond to inbound PostHog sales leads from Salesforce",
-      "keywords": [
-        "posthog",
-        "sales",
-        "leads",
-        "inbound"
-      ]
-    },
-    {
       "name": "posthog-pls-big-fish",
-      "source": "./skills/team/new-business-sales/posthog-pls-big-fish",
+      "source": "./skills/team/new-business-sales/big-fish-lead",
       "description": "Research, qualify, and suggest outreach for PostHog big fish product-led leads",
       "keywords": [
         "posthog",
         "sales",
         "leads",
         "outbound"
+      ]
+    },
+    {
+      "name": "posthog-inbound-lead",
+      "source": "./skills/team/new-business-sales/inbound-lead",
+      "description": "Evaluate and respond to inbound PostHog sales leads from Salesforce",
+      "keywords": [
+        "posthog",
+        "sales",
+        "leads",
+        "inbound"
       ]
     },
     {
