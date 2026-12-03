@@ -94,19 +94,7 @@ A `.skill` file is a ZIP archive of the skill directory. It can be uploaded dire
 - **Reference files:** descriptive kebab-case (e.g., `question-examples.md`)
 - **Scripts:** descriptive kebab-case (e.g., `install-skill.py`)
 
-## Skill tiers
+## Where skills go
 
-Skills in the PostHog skills library are organized into tiers:
-
-| Tier | Path | Description |
-|------|------|-------------|
-| **System** | `skills/.system/` | Meta-skills that operate on other skills (install, create, diagnose) |
-| **PostHog** | `skills/posthog/` | Official PostHog skills, auto-generated from context-mill |
-| **Team** | `skills/team/` | Hand-authored skills by the PostHog team |
-| **Community** | `skills/community/` | Skills contributed by the community |
-
-### Targeting the right tier
-
-- **Auto-generated skills** go in `skills/posthog/{category}/` — these are managed by CI and should not be edited directly
-- **PostHog team skills** go in `skills/team/` — submit via PR, reviewed by #team-docs-and-wizard
-- **Community skills** go in `skills/community/` — submit via PR, reviewed by PostHog maintainers
+- **Team skills** go in `skills/team/<team>/<skill>/`. Submit them by PR, reviewed by #team-docs-and-wizard.
+- **`skills/omnibus/`** is a generated mirror that `sync-omnibus.yml` overwrites daily. Don't add or edit skills there.
