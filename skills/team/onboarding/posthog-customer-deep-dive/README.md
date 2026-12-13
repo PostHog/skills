@@ -289,6 +289,8 @@ version" and stays on the old commit forever. Verified on 2026-08-18 by installi
 a newer `main`, and watching the update refuse. `scripts/version-check.sh` reads the same field to tell users they are
 behind, so it goes quiet too if the bump is skipped.
 
+**Republish the skills store copy after every merge that changes a file here.** The project 2 store copy ([posthog-customer-deep-dive](https://us.posthog.com/project/2/llm-analytics/skills/posthog-customer-deep-dive)) is what the `@PostHog` Slack app and PostHog's other cloud runs load, and it doesn't follow `main`, so those runs stay on the old version until someone republishes it. Publish the new version from `main`, leave out anything a cloud run can't use, and keep the store's own `config.local.md` as it is, since that file exists only in the store.
+
 Personal values live in `~/.claude/posthog-customer-deep-dive.local.md` (or an older install's `config.local.md`), which
 the skill overlays on top of `config.md` when it is present. Keep `config.md` shareable: the defaults, and the tool knowledge in its "Yours" column. Never move a personal
 path or address into it, and never blank the "Yours" cells to publish, since each one records a mistake somebody
