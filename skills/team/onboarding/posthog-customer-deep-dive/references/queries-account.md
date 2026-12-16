@@ -478,6 +478,30 @@ Five rules for reading whatever it does return:
 - **Cross-check one figure against `per-product-usage` before trusting the set**, the same way every other borrowed number in this skill earns its place.
 - **The variable id is dashboard state and can change.** If the override silently does nothing, read the current `variableId` and `code_name` off `dashboard-get` for this dashboard and use those. Note the parameter is `variables_override`; `filters_override` is a different thing and will not carry an org.
 
+## customer-usage-breakdown
+
+**A link for the reader and a second source, never a required read.** Dashboard **2422017** in project 2 is the CS team's per-customer usage dashboard for US customers: 75 SQL tiles on billing, event volume, identification, libraries, each product's built-and-used figures and member activity. EU customers have a copy, dashboard 1177371 in EU project 1, which the MCP cannot reach. The CS team maintains the tiles and changes them without notice.
+
+The link, for both regions, with the org id and its project ids filled in:
+
+```sql
+SELECT usage_dashboard_url FROM accounts_urls WHERE external_id = '<ORG_ID>'
+```
+
+Run a tile for a read this skill has no query of its own for, or to cross-check a figure before it goes in a draft. The two worth knowing: `Member activity (30d)` (`X7RELndD`: per member, the role, last active day, active days, main product areas, MCP days and calls, and what they created) and `People by lean: UI or agent` (`yiaIzmpK`).
+
+```
+call insight-query {"insightId": "X7RELndD", "variables_override": {"01a2185f-ad71-0000-2061-265d08353b2f": {"code_name": "customer_usage_org_id", "variableId": "01a2185f-ad71-0000-2061-265d08353b2f", "value": "<ORG_ID>"}}}
+```
+
+Five rules for running a tile:
+
+- **One tile per call, with `insight-query`.** `dashboard-insights-run` on this dashboard serves cache only: with the same overrides it returned `null` for 10 of 12 tiles.
+- **A tile takes one of two variables, and its SQL says which.** Org-scoped tiles read project 2 and take `customer_usage_org_id`. Raw-event tiles read the direct ClickHouse connection and take `customer_usage_project_ids` (`01a2185f-b528-0000-203c-ce3c0035bf05`), whose value is `<TEAM_IDS>` as one comma-separated string, plus a date range in `filters_override`, such as `{"date_from": "-7d"}`. US teams only.
+- **Read the tile's SQL with `insight-get` before quoting its number.** The comment at the top of each query states its window, its sources and what it leaves out.
+- **`Billing limit changes` (`4XLBHWqb`) is refused through the MCP** ("Can't filter, sort or calculate on the whole properties column"). Use `billing-limit-updates`.
+- **The variable ids are dashboard state**, as on `usage-dashboard`: when an override does nothing, read the current ones off `dashboard-get`.
+
 ## change-timeline
 
 **Run every time, before any recommendation is written.** One dated list of everything the customer changed themselves, newest first. It is an assembly of reads this file and its siblings already own, not a new query set: nothing else puts them on one axis, and separately none of them reads as a decision.

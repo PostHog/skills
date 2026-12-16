@@ -248,7 +248,7 @@ Header field rules, since several fields collide:
 | Onboarding | From `onboarding-automation` and the sequence run: which of `send_email_1` to `send_email_4` went and when, the next wake, and the latest customer reply from `conversation-history`. Nothing sent and nothing scheduled is written out |
 | Health | `health_score` from `onboarding-state`, with `health_scored_at`. It is PostHog's own model; quote it as that |
 | Users total | `user_count` from `onboarding-state`; with no v8 row, the member count from `org-membership` (EU mirrors on EU); per-query counts can differ |
-| Org link | `https://us.posthog.com/project/2/groups/0/<ORG_ID>` (organization is group type 0), then the account: `https://us.posthog.com/project/2/customer_analytics/accounts/by-external-id/<ORG_ID>`, left out when there is no Customer Analytics account |
+| Org link | `https://us.posthog.com/project/2/groups/0/<ORG_ID>` (organization is group type 0), then the account: `https://us.posthog.com/project/2/customer_analytics/accounts/by-external-id/<ORG_ID>`, left out when there is no Customer Analytics account, then the usage dashboard link from `customer-usage-breakdown` |
 
 Before handing the output over, confirm all eight and send anything unchecked back to the round that owns it: every claim traces to this run's queries or live searches; every skip is named per subagent with its reason; every trap hit is reported, and a run reporting none was interrogated; every source disagreement shows both figures unresolved; the header is a real table with the People row present; **no section shipped as settled while an agent owning its subject was still running**; the Round 3 roll call ran and any shortfall is named; the closing note states all three figures.
 
