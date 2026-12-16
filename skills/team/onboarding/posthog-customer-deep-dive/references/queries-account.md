@@ -202,20 +202,33 @@ Read the dates as much as the pages: a cluster on one product in the last week i
 
 Fixed 120 day window, ignoring `<days>`: billing-limit changes are sparse, and a 30 day window misses the update that explains the current limit.
 
-**Filter on key presence with `JSONHas`, never on the value.** A `!= 0` value test cannot see a limit being SET TO ZERO, which is the most aggressive limit a customer can set and the one that silently drops every unit past the free tier, so the account that most needs the finding is the one that returns nothing. `JSONHas` separates "the key is absent from this event" (the products untouched by that update) from "the key is present and its value is 0".
+**Filter on key presence with `IS NOT NULL`, never on the value.** A `!= 0` value test cannot see a limit being SET TO ZERO, which is the most aggressive limit a customer can set and the one that silently drops every unit past the free tier, so the account that most needs the finding is the one that returns nothing. A key absent from the event (the products untouched by that update) reads as NULL, and a key present with the value 0 reads as 0.
+
+**Name each property; a function over the whole `properties` column is refused.** `JSONHas(e.properties, ...)`, `JSONExtractFloat(e.properties, ...)` and `JSONExtractKeys(e.properties)` all fail on `events` with "Can't filter, sort or calculate on the whole properties column", wrapped in `toString` or not.
 
 ```sql
-SELECT e.timestamp, e.person.properties.email AS email, product_name AS product,
-       JSONExtractFloat(e.properties, product_key) AS limit_amount
+SELECT e.timestamp, e.person.properties.email AS email, kv.1 AS product, kv.2 AS limit_amount
 FROM events e
-ARRAY JOIN ['product_analytics','session_replay','feature_flags','realtime_destinations','posthog_ai','logs','error_tracking','llm_analytics','workflows_emails','surveys','replay_vision','data_warehouse','inbox','posthog_code_usage'] AS product_key,
-          ['Product Analytics','Session Replay','Feature Flags','Realtime Destinations','PostHog AI','Logs','Error Tracking','LLM Analytics','Workflows/Emails','Surveys','Replay Vision','Data Warehouse','Inbox','PostHog Code'] AS product_name
+ARRAY JOIN [('Product Analytics', toFloat(e.properties.product_analytics)),
+            ('Session Replay', toFloat(e.properties.session_replay)),
+            ('Feature Flags', toFloat(e.properties.feature_flags)),
+            ('Realtime Destinations', toFloat(e.properties.realtime_destinations)),
+            ('PostHog AI', toFloat(e.properties.posthog_ai)),
+            ('Logs', toFloat(e.properties.logs)),
+            ('Error Tracking', toFloat(e.properties.error_tracking)),
+            ('LLM Analytics', toFloat(e.properties.llm_analytics)),
+            ('Workflows/Emails', toFloat(e.properties.workflows_emails)),
+            ('Surveys', toFloat(e.properties.surveys)),
+            ('Replay Vision', toFloat(e.properties.replay_vision)),
+            ('Data Warehouse', toFloat(e.properties.data_warehouse)),
+            ('Inbox', toFloat(e.properties.inbox)),
+            ('PostHog Code', toFloat(e.properties.posthog_code_usage))] AS kv
 WHERE e.event = 'billing limits updated' AND e.$group_0 = '<ORG_ID>'
-  AND timestamp >= now() - INTERVAL 120 DAY AND JSONHas(e.properties, product_key)
+  AND timestamp >= now() - INTERVAL 120 DAY AND kv.2 IS NOT NULL
 ORDER BY timestamp DESC LIMIT 50
 ```
 
-Cross-check the result against `custom_limits_map` on `account-state`, which carries the CURRENT limit per product including any zero. The product list above is a floor: a key the event carries that the list leaves out is dropped, so when `custom_limits_map` names a product missing here, read that key off the same events with `JSONExtractKeys(e.properties)`. A limit in that map with no matching row here predates the 120 day window, or was set at signup: a new org carries a default map of limits on the credit products, so on an org younger than the window, read it as the default rather than a choice anyone made.
+Cross-check the result against `custom_limits_map` on `account-state`, which carries the CURRENT limit per product including any zero. The product list above is a floor: a key the event carries that the list leaves out is dropped, so when `custom_limits_map` names a product missing here, select `e.properties` as a plain column on the same events and read the key there. A limit in that map with no matching row here predates the 120 day window, or was set at signup: a new org carries a default map of limits on the credit products, so on an org younger than the window, read it as the default rather than a choice anyone made.
 
 ## event-breakdown
 
