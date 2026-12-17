@@ -16,9 +16,9 @@ Read the booked figure from `billing_invoices_by_org.mrr` rather than recomputin
 
 The dbt line-item tables (`dbt_billing_upcoming_line_items_latest`, `dbt_billing_usage_by_calendar_month`) are **dead**: they stopped writing in December 2025. The line-item table also carries one accrual snapshot per day with no snapshot-date filter, and `latest_row_in_day = 1` picks the latest row **within** each day rather than the latest day, so summing it multiplies a real bill by the number of days retained. Use the queries below: the `upcoming` row of `iwa_summary_customer_month`, under `in-flight-period`, replaces the line-item table for the current cycle.
 
-**Those two tables only. Do not generalize "dead dbt pipeline" to the rest of the skill**, because the two tables it leans on hardest are both live and read as dead if you do. `postgres.revenue.invoice` is the live mirror of Stripe's invoices, keyed on the Stripe `customer_id` with amounts in cents, and is what `money-picture` is built on; `postgres.revenue.invoice_line_item` carries its lines. `postgres.prod.billing_customer` is a live mirror, one row per org, with `plans_map`, `admin_emails` and `custom_limits_map` populated: it is what Step 1 account resolution, `account-state`, `surveys-paid-check`, and the domain `sibling-sweep` are all built on. Its `crm_segments` and `sales_info` are a frozen copy of the retired CRM's segments, so never read them. Distrusting either is how a run reports "no billing data" on an account that has plenty.
+**Those two tables only. Do not generalize "dead dbt pipeline" to the rest of the skill**, because the two tables it leans on hardest are both live and read as dead if you do. `prod_stripe_invoice` is the live mirror of Stripe's invoices (certified in the data catalog), keyed on the Stripe `customer_id` with amounts in cents, and is what `money-picture` is built on; the `lines` JSON on each row carries its line items. `postgres.prod.billing_customer` is a live mirror, one row per org, with `plans_map`, `admin_emails` and `custom_limits_map` populated: it is what Step 1 account resolution, `account-state`, `surveys-paid-check`, and the domain `sibling-sweep` are all built on. Its `crm_segments` and `sales_info` are a frozen copy of the retired CRM's segments, so never read them. Distrusting either is how a run reports "no billing data" on an account that has plenty.
 
-**Dead or broken, do not use**: `prod_postgres_invoice_with_annual_view` (**use the table `prod_postgres_invoice_with_annual` instead**: the view lags the table and carries far fewer rows, and many saved insights still read the view; the table is not authoritative on status either, because its `data` blob can freeze mid-dunning and go on reading `open` with a live `next_payment_attempt` months after the invoice went uncollectible, even while the table itself refreshes), `prod_stripe_invoice` and `stripe.prod.invoice` (months stale, failed sync), `dbt_stg_stripe_invoices` (it only holds invoices created since 11 October 2026, so every history read off it comes back nearly empty; `prod_stripe_customer` is a different table and live), `webhookstripe_invoice`, `internalstripe_invoice` (times out, duplicate rows), `internal_org_product_usage.*_mrr` (a frozen snapshot repeated identically across every month, overstates), `PostHog_Customer_Archetype.latest_mrr` (reads 0.0 while its own per-product columns are non-zero), `account_list.total_mrr` (stale per row, and inconsistently so, which is more dangerous than uniformly broken), `Experiment_Exposures_By_Organization` (one row, PostHog Inc.), all four `cdp_usage_by_team_*`, `query_log_all_initial_only`, `webhookstripe_coupon` (sync paused for months), and every `zendesk_*` source mirror (paused; PostHog Support holds tickets now, per `support-tickets`).
+**Dead or broken, do not use**: `prod_postgres_invoice_with_annual_view` (**use the table `prod_postgres_invoice_with_annual` instead**: the view lags the table and carries far fewer rows, and many saved insights still read the view; the table is not authoritative on status either, because its `data` blob can freeze mid-dunning and go on reading `open` with a live `next_payment_attempt` months after the invoice went uncollectible, even while the table itself refreshes), `postgres.revenue.invoice` and `postgres.revenue.invoice_line_item` (frozen: the newest invoice is from 8 December 2026, and invoice statuses stopped updating with it; read `prod_stripe_invoice`), `dbt_stg_stripe_invoices` (its refresh fails, so it lags `prod_stripe_invoice`), `webhookstripe_invoice`, `internalstripe_invoice` (times out, duplicate rows), `internal_org_product_usage.*_mrr` (a frozen snapshot repeated identically across every month, overstates), `PostHog_Customer_Archetype.latest_mrr` (reads 0.0 while its own per-product columns are non-zero), `account_list.total_mrr` (stale per row, and inconsistently so, which is more dangerous than uniformly broken), `Experiment_Exposures_By_Organization` (one row, PostHog Inc.), all four `cdp_usage_by_team_*`, `query_log_all_initial_only`, `webhookstripe_coupon` (sync paused for months), and every `zendesk_*` source mirror (paused; PostHog Support holds tickets now, per `support-tickets`).
 
 ## credit-contract-phase
 
@@ -48,12 +48,12 @@ WITH cust AS (
 inv AS (
   SELECT 1 AS k, round(total / 100, 2) AS list_total, round(amount_due / 100, 2) AS cash_billed,
          round(amount_paid / 100, 2) AS cash_paid, round(amount_remaining / 100, 2) AS cash_outstanding,
-         toDate(toTimeZone(period_start, 'UTC')) AS period_start, toDate(toTimeZone(period_end, 'UTC')) AS period_end,
+         toDate(toTimeZone(period_start_at, 'UTC')) AS period_start, toDate(toTimeZone(period_end_at, 'UTC')) AS period_end,
          status AS invoice_status, id AS invoice_id
-  FROM postgres.revenue.invoice
+  FROM prod_stripe_invoice
   WHERE customer_id IN (SELECT customer_id FROM cust)
-    AND billing_reason != 'manual' AND period_end <= now()
-  ORDER BY period_end DESC LIMIT 1
+    AND billing_reason != 'manual' AND period_end_at <= now()
+  ORDER BY period_end_at DESC LIMIT 1
 ),
 booked AS (
   SELECT 1 AS k, round(mrr, 2) AS booked_mrr, round(abs(credits_used), 2) AS credit_applied
@@ -70,8 +70,8 @@ stripe AS (
   ORDER BY balance ASC LIMIT 1
 ),
 purchases AS (
-  SELECT 1 AS k, round(sum(total) / 100, 2) AS credit_purchase_cash, max(toDate(toTimeZone(created, 'UTC'))) AS last_credit_purchase
-  FROM postgres.revenue.invoice
+  SELECT 1 AS k, round(sum(total) / 100, 2) AS credit_purchase_cash, max(toDate(toTimeZone(created_at, 'UTC'))) AS last_credit_purchase
+  FROM prod_stripe_invoice
   WHERE customer_id IN (SELECT customer_id FROM cust) AND billing_reason = 'manual' AND status = 'paid'
 ),
 runway AS (
@@ -96,12 +96,12 @@ LIMIT 1
 Traps:
 
 - **Never filter on `status`; draft invoices are valid and the query deliberately has no status filter.** On a credit-funded account the recent cycles sit in draft and the draft **is** the real bill: its `starting_balance` plus its `total` equals the next invoice's `starting_balance` and the account's current credit balance, exactly. Filtering drafts out silently rolls the headline back to the last cash-paid month, understating the current bill by however many months the account has been on credit.
-- **`invoice_status` comes from `postgres.revenue.invoice`, the live Stripe mirror, and `list_total` is the figure the customer saw.** Before any sentence about what a customer has or has not paid, still cross-check it against the `billing subscription paid` and `billing invoice payment failed` events (`invoice-history` below owns that check), because a sentence about money is the one a customer checks.
+- **`invoice_status` comes from `prod_stripe_invoice`, the live Stripe mirror, and `list_total` is the figure the customer saw.** Before any sentence about what a customer has or has not paid, still cross-check it against the `billing subscription paid` and `billing invoice payment failed` events (`invoice-history` below owns that check), because a sentence about money is the one a customer checks.
 - **On a first billing period the latest closed invoice is the $0 one from signup**, so `list_total` 0 there means the first bill has not been issued yet, never a free account: say so and quote `in-flight-period` for what is coming.
 - **Filter both period sources to `period_end <= now()`.** `billing_invoices_by_org` carries a forward-dated row for the next cycle holding only a small fixed add-on, so taking the newest row unfiltered headlines a few hundred dollars instead of the bill.
 - **Exclude `billing_reason = 'manual'` from the usage bill.** Those rows are credit purchases (the cash prepayment), not usage, and they dwarf a monthly bill.
 - **Anchor on the invoice and LEFT JOIN the rest.** An account with no Stripe customer, no booked row or no credit-view row still returns its bill; a CROSS JOIN drops the whole row and reads as "no billing data".
-- `all_posthog_organization` repeats org rows, so dedupe `customer_id` before joining to Stripe. **Every amount on `postgres.revenue.invoice` and `prod_stripe_customer.balance` is in cents**, so the query divides by 100; a figure 100 times too large is this, and nothing else.
+- `all_posthog_organization` repeats org rows, so dedupe `customer_id` before joining to Stripe. **Every amount on `prod_stripe_invoice` and `prod_stripe_customer.balance` is in cents**, so the query divides by 100; a figure 100 times too large is this, and nothing else.
 - **The credit discount sits in the Stripe customer's `metadata` under two spellings and the query reads both**, `credit_discount_percent` and `credit-discount-percent`. Reading one only reports a discounted account as undiscounted, silently. A missing key reads 0, so an absent value and a real zero look identical; confirm against `credit_applied` before calling an account undiscounted.
 - `balance` is negative while credit remains, so the query returns its absolute value. `credit_purchase_cash` sums the paid `manual` invoices, which is the cash they paid for credit; the credit it bought is that divided by (1 minus the discount).
 - `credit_applied` and `list_total` come from different tables with their own period attribution, so a fixed add-on can sit in the next period's row and leave a small gap between them. Reconcile with `booked-vs-list` rather than assuming either is wrong.
@@ -160,7 +160,7 @@ How to read it:
 
 ## invoice-history
 
-**`postgres.revenue.invoice` is the source of truth for invoice status.** It is the live mirror of Stripe and carries `status`, `amount_paid`, `amount_remaining`, `attempt_count`, `next_payment_attempt` and `billing_reason`, which is what actually settles whether a customer paid. The older mirrors went stale in both directions, reading a paid invoice as a never-attempted draft and an uncollectible one as cleared, and both readings reached customers, so a payment claim still gets the events cross-check below.
+**`prod_stripe_invoice` is the source of truth for invoice status.** It is the live mirror of Stripe and carries `status`, `amount_paid`, `amount_remaining`, `attempt_count` and `billing_reason`, which is what actually settles whether a customer paid. The older mirrors went stale in both directions, reading a paid invoice as a never-attempted draft and an uncollectible one as cleared, and both readings reached customers, so a payment claim still gets the events cross-check below.
 
 **Cross-check with the events, which no mirror can contradict.** `billing invoice payment failed` carries `total_usd` and fires once per attempt, so several of them against an invoice the table calls never-attempted proves the table wrong. `billing subscription paid` does the same for the paid direction.
 
@@ -179,43 +179,44 @@ The event fires several times per invoice, so read one row per period only after
 What the customer was actually billed, and when they bought credit.
 
 ```sql
-SELECT toDate(toTimeZone(i.created, 'UTC')) AS invoice_date, toDate(toTimeZone(i.period_start, 'UTC')) AS period_start,
-       toDate(toTimeZone(i.period_end, 'UTC')) AS period_end,
+SELECT toDate(toTimeZone(i.created_at, 'UTC')) AS invoice_date, toDate(toTimeZone(i.period_start_at, 'UTC')) AS period_start,
+       toDate(toTimeZone(i.period_end_at, 'UTC')) AS period_end,
        i.billing_reason AS reason, i.status AS status,
        round(i.total / 100, 2) AS invoice_total, round(i.amount_due / 100, 2) AS cash_billed,
        round(i.amount_paid / 100, 2) AS cash_paid, round(i.amount_remaining / 100, 2) AS cash_outstanding,
        round(i.starting_balance / 100, 2) AS credit_before, round(i.ending_balance / 100, 2) AS credit_after,
-       i.attempt_count AS attempt_count, i.next_payment_attempt AS next_payment_attempt, i.id AS invoice_id
-FROM postgres.revenue.invoice AS i
+       i.attempt_count AS attempt_count, i.id AS invoice_id
+FROM prod_stripe_invoice AS i
 WHERE i.customer_id IN (
   SELECT DISTINCT customer_id FROM all_posthog_organization
   WHERE id = '<ORG_ID>' AND customer_id != ''
 )
-ORDER BY i.created DESC LIMIT 24
+ORDER BY i.created_at DESC LIMIT 24
 ```
 
-`invoice_total` is the figure the customer saw. A `draft` invoice past its `period_end` on a credit account is normal (the draft is the real bill), and an `open` one with `attempt_count` above zero and a `next_payment_attempt` is a payment in dunning: confirm it against the `billing invoice payment failed` events before saying a word about it. `billing_reason` splits the two stories: `subscription_cycle` is the usage bill at list, `manual` is a credit purchase carrying the discounted cash amount. Dividing a `manual` total by the credit it adds to the balance recovers the discount ratio and cross-checks `discount_pct`. `ending_balance` is null until an invoice finalizes, so chain `credit_before` plus `invoice_total` to get the balance after a draft.
+`invoice_total` is the figure the customer saw. A `draft` invoice past its `period_end` on a credit account is normal (the draft is the real bill), and an `open` one with `attempt_count` above zero is a payment in dunning: confirm it against the `billing invoice payment failed` events before saying a word about it. `billing_reason` splits the two stories: `subscription_cycle` is the usage bill at list, `manual` is a credit purchase carrying the discounted cash amount. Dividing a `manual` total by the credit it adds to the balance recovers the discount ratio and cross-checks `discount_pct`. `ending_balance` is null until an invoice finalizes, so chain `credit_before` plus `invoice_total` to get the balance after a draft.
 
 ## invoice-line-items
 
-**The per-product cost split, from the invoice itself. Run this before modelling anything from published tiers.** `postgres.revenue.invoice_line_item` carries one row per product per pricing tier, with the tier's unit price in `description` and the quantity billed at it, and the rows sum to the invoice subtotal (`total` is after discounts and tax), so it says what this customer pays for and how much of each with no arithmetic and no assumptions. The window is the last 120 days of invoices, which keeps it fast.
+**The per-product cost split, from the invoice itself. Run this before modelling anything from published tiers.** The `lines` JSON on each `prod_stripe_invoice` row carries one entry per product per pricing tier, with the tier's unit price in `description` and the quantity billed at it, and the rows sum to the invoice subtotal (`total` is after discounts and tax), so it says what this customer pays for and how much of each with no arithmetic and no assumptions. The window is the last 120 days of invoices, which keeps it fast.
 
 ```sql
-SELECT toDate(toTimeZone(i.period_end, 'UTC')) AS period_end, round(i.total / 100, 2) AS invoice_total,
-       li.description AS line_item, li.quantity AS quantity,
-       round(li.amount / 100, 2) AS amount_usd
-FROM postgres.revenue.invoice_line_item AS li
-JOIN postgres.revenue.invoice AS i ON i.id = li.invoice_id
+SELECT toDate(toTimeZone(i.period_end_at, 'UTC')) AS period_end, round(i.total / 100, 2) AS invoice_total,
+       JSONExtractString(li, 'description') AS line_item, JSONExtractInt(li, 'quantity') AS quantity,
+       round(JSONExtractInt(li, 'amount') / 100, 2) AS amount_usd
+FROM prod_stripe_invoice AS i
+ARRAY JOIN JSONExtractArrayRaw(coalesce(i.lines, '{}'), 'data') AS li
 WHERE i.customer_id IN (
   SELECT DISTINCT customer_id FROM all_posthog_organization
   WHERE id = '<ORG_ID>' AND customer_id != ''
 )
-  AND i.billing_reason != 'manual' AND i.period_end <= now() AND i.period_end >= now() - INTERVAL 120 DAY
+  AND i.billing_reason != 'manual' AND i.period_end_at <= now() AND i.period_end_at >= now() - INTERVAL 120 DAY
 ORDER BY period_end DESC, amount_usd DESC
-LIMIT 200
+LIMIT 500
 ```
 
-- `amount` is in **cents**; the query divides by 100.
+- `amount` is in **cents**; the query divides by 100. `lines` is a nullable string, so the query wraps it in `coalesce` before `ARRAY JOIN`; without it the query fails with an incompatible-type error.
+- **A result of exactly 500 rows means the limit cut the oldest invoice**, with no error. A large account bills about 70 lines per invoice, so 200 rows dropped a whole invoice from the 120-day window. Shorten the window rather than trust a full page.
 - `billing_invoice_line_items_by_org` is a lighter per-product view of the same thing (`cleaned_description` is the product, `amount` in cents) when the tier detail is not needed.
 - The `description` carries the tier and unit price in plain text, for example `30000000 event x Identified events (add-on) (Tier 4 at $0.000036 / month)`. Sum the rows per product to get that product's cost, and read the quantities to get billed volume per product, which is the figure a customer recognizes.
 - **Tier 1 rows at $0.00 are the free allowance**, so they show each product's free tier as the customer's invoice states it, with no docs lookup.
