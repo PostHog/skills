@@ -34,11 +34,11 @@ The skill picks a mode from the account's state, and your explicit ask always wi
 
 | Mode | When it fires | Output |
 |---|---|---|
-| Email: first touch | New account, nothing sent yet by hand or by the Email sequence | Ranked contacts, cost-first findings, a short outreach email |
+| Email: first touch | Eligible new account ready for manual outreach (Step 3), or scheduling a purchased call | Ranked contacts, cost-first findings, a short outreach email |
 | Call prep | A real future meeting is on the calendar | Full internal brief (six optimization checks) plus a ready-to-paste PostHog AI notebook prompt |
 | Email: follow-up | Outreach exists, no reply | What changed since last time, what they acted on, 1 to 2 new angles |
 | Email: reply | They replied with a real question | Their questions answered in order, one paragraph each |
-| Account brief | Onboarding should not email the account: opted out, owned by a CSM, AE or TAM, referred to sales, not eligible, or someone else at PostHog already in touch | The research, the reason there is nothing to send, and who to loop in |
+| Account brief | Onboarding should not email the account: opted out, owned by a CSM, AE, TAM or Growth TAM, referred to sales, not eligible, or someone else at PostHog already in touch | The research, the reason there is nothing to send, and who to loop in |
 | Any other ask | Anything else | Whatever shape the ask needs, on the same verified research |
 
 ## Running it
@@ -260,7 +260,7 @@ With the skill installed and the keys in place, run it on any account. Setup in 
 
 ## Maintaining this skill
 
-Maintainer: **Daniel Danilov** (`daniel.d@posthog.com`). Report anything broken by opening an issue on this repo, or in `#team-onboarding`.
+Maintainer: **Daniel Danilov** (`daniel.d@posthog.com`). Report anything broken by opening an issue on this repo, or in `#team-scaled-customer-success`.
 
 It leans on things that change without notice, so expect to fix it rather than to install it once:
 
