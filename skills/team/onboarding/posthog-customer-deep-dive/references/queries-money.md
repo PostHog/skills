@@ -194,7 +194,7 @@ WHERE i.customer_id IN (
 ORDER BY i.created_at DESC LIMIT 24
 ```
 
-`invoice_total` is the figure the customer saw. A `draft` invoice past its `period_end` on a credit account is normal (the draft is the real bill), and an `open` one with `attempt_count` above zero is a payment in dunning: confirm it against the `billing invoice payment failed` events before saying a word about it. `billing_reason` splits the two stories: `subscription_cycle` is the usage bill at list, `manual` is a credit purchase carrying the discounted cash amount. Dividing a `manual` total by the credit it adds to the balance recovers the discount ratio and cross-checks `discount_pct`. `ending_balance` is null until an invoice finalizes, so chain `credit_before` plus `invoice_total` to get the balance after a draft.
+`invoice_total` is the figure the customer saw. A `draft` invoice past its `period_end` on a credit account is normal (the draft is the real bill). An `open` invoice with a past attempt may be in dunning. Check for a failed payment and confirm the retry schedule in Stripe before saying another attempt is due. `billing_reason` splits the two stories: `subscription_cycle` is the usage bill at list, `manual` is a credit purchase carrying the discounted cash amount. Dividing a `manual` total by the credit it adds to the balance recovers the discount ratio and cross-checks `discount_pct`. `ending_balance` is null until an invoice finalizes, so chain `credit_before` plus `invoice_total` to get the balance after a draft.
 
 ## invoice-line-items
 
