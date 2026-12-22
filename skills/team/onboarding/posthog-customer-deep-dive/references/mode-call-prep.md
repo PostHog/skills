@@ -53,6 +53,8 @@ Checks 5 and 6 read the customer's own event catalog off the direct ClickHouse c
 
 **Their likely questions**: 3 to 5, concrete to the booking answers and usage ("they visit billing weekly and replay will hit its cap mid-cycle, so they will ask how to extend it").
 
+**Hospitality moment**: the "What they're building" line and one moment, per `hospitality.md`.
+
 ## Health flags
 
 Real cost and data-quality problems only. Each needs a source that reads their PRODUCT, so name it.
