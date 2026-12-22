@@ -53,7 +53,7 @@ Where the customer's own product actually runs, from the hosts on their own even
 SELECT team_id AS team, domain(JSONExtractString(properties, '$current_url')) AS host, count() AS pageviews,
        topK(8)(splitByChar('/', path(JSONExtractString(properties, '$current_url')))[2]) AS first_paths,
        max(timestamp) AS latest
-FROM events
+FROM events_json
 WHERE team_id IN (<TEAM_IDS>) AND event = '$pageview' AND timestamp >= now() - INTERVAL 7 DAY
 GROUP BY team, host ORDER BY pageviews DESC LIMIT 10 BY team LIMIT 100
 ```
@@ -62,7 +62,7 @@ GROUP BY team, host ORDER BY pageviews DESC LIMIT 10 BY team LIMIT 100
 SELECT team_id AS team, domain(JSONExtractString(properties, '$current_url')) AS host, count() AS events,
        topK(8)(splitByChar('/', path(JSONExtractString(properties, '$current_url')))[2]) AS first_paths,
        max(timestamp) AS latest
-FROM events
+FROM events_json
 WHERE team_id IN (<TEAM_IDS>) AND timestamp >= now() - INTERVAL 1 DAY
   AND JSONExtractString(properties, '$current_url') != ''
 GROUP BY team, host ORDER BY events DESC LIMIT 10 BY team LIMIT 100
