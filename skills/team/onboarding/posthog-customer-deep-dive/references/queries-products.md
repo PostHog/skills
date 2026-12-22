@@ -28,7 +28,7 @@ One row per org per day in project 2, event `organization usage report`; `org-sn
 - **Every `*_in_period` field covers ONE UTC DAY, not a month.** The emitter (`posthog/tasks/usage_report.py`) builds the report from `get_previous_day()`, and the event's own `period` property carries a single day's `start_inclusive` / `end_inclusive`. Reading any of these as a monthly figure is a roughly 30x overstatement. To get a month, sum the daily reports, or use `billing_usage_by_org_date` (`per-product-usage` in `queries-account.md`).
 - **Cumulative vs daily.** `dashboard_count`, `ff_count`, `survey_count`, `symbol_sets_count`, `group_types_total`, `organization_user_count`, `team_count`, and `issues_created_total` are lifetime totals as of that day, not daily deltas. Do not sum them across days.
 - **This event vs `billing_usage_by_org_date`.** They agree field for field on the 16 volume metrics they share, so the choice is about the other roughly 140 keys: default to the billing table for "how much and is it growing", and come here for "what is it made of and where does it run" (the region via `site_url`, self-hosted orgs, the per-SDK breakdown, the per-team map). The billing table's facts and its two confident-zero traps live beside `per-product-usage` in `queries-account.md`.
-- The event carries well over a hundred property keys and gains more with every product. Most repeat per project inside the `teams` map and are marked "org+team" below; the rest are org-level only. Enumerate the live keys with `JSONExtractKeys(properties)` rather than trusting a count. `JSONExtractKeys(toJSONString(properties))` returns 0 because it double-encodes an already-JSON string.
+- The event carries well over a hundred property keys and gains more with every product. Most repeat per project inside the `teams` map and are marked "org+team" below; the rest are org-level only. List the live keys from `postgres_posthog_propertydefinition` (`team_id = 2`, `name ILIKE '%<word>%'`) rather than trusting a count: a function over the whole `properties` column, `JSONExtractKeys` included, is refused on `events`.
 - Read one project's metric out of the map with `JSONExtractInt(assumeNotNull(properties.teams), '<TEAM_ID>', '<metric>')` (`properties.teams` is `Nullable(String)`). A team id absent from the map reads as 0, not null, so confirm the id is in `JSONExtractKeys(assumeNotNull(properties.teams))` before reading a 0 as real.
 - **The `teams` breakdown is silently emptied for large orgs.** When the payload exceeds roughly 900KB the emitter drops the per-project map and sets `teams_omitted_due_to_size = true`. A missing or empty `teams` map is a payload-size artifact, not evidence that the org has one project: check `team_count` and the flag before concluding anything about project structure. The flag is absent (reads null) when the map is intact, so treat null as "not omitted".
 - **Two absences on this event, both probe-verifiable against the project-2 catalog.** There is **no autocapture field**, and no per-event-name breakdown of any kind, so neither the customer's autocapture share nor any other `% of your events` figure comes from this event, and no admin-activity count ever stands in for one. Get those from the direct ClickHouse connection, in either region (`references/data-rules.md`). Heatmap volume IS here, as `heatmap_events_count_in_period`, at org level and inside the `teams` map. `heatmaps_opt_in` in `team-config` gives on or off; this gives the number.
@@ -42,7 +42,7 @@ One row per org per day in project 2, event `organization usage report`; `org-sn
 - `event_count_with_groups_in_period`: events carrying a group. Volume here with no group-analytics add-on is the "used incorrectly" finding; the add-on with 0 here is the "paid but unused" one.
 - `has_non_zero_usage`: boolean, org only: did the org ingest anything this day.
 
-**Per-SDK event split** (org+team, events/day, each key shaped `<sdk>_events_count_in_period`; the SDK list grows, so enumerate the live keys with `JSONExtractKeys` rather than trusting a roll call here). **Never present an SDK count as a percentage of billable events.** The per-SDK counts sum to *more* than `event_count_in_period`, because they are raw per-library counts taken before the billable exclusions and the dedupe above. Use them to rank which SDKs carry the volume, not to build a share-of-bill pie. Pick the SDKs by what the customer actually runs: mobile SDKs alone can be the majority of an org's volume, and `react_native_` is 0 for most orgs, so selecting it while omitting `android_` and `ios_` hides the real driver.
+**Per-SDK event split** (org+team, events/day, each key shaped `<sdk>_events_count_in_period`; the SDK list grows, so list the live keys from `postgres_posthog_propertydefinition` (`team_id = 2`, `name LIKE '%_events_count_in_period'`) rather than trusting a roll call here). **Never present an SDK count as a percentage of billable events.** The per-SDK counts sum to *more* than `event_count_in_period`, because they are raw per-library counts taken before the billable exclusions and the dedupe above. Use them to rank which SDKs carry the volume, not to build a share-of-bill pie. Pick the SDKs by what the customer actually runs: mobile SDKs alone can be the majority of an org's volume, and `react_native_` is 0 for most orgs, so selecting it while omitting `android_` and `ios_` hides the real driver.
 
 **Query cost** (org+team, 14 fields): `query_app_*`, `query_api_*`, `event_explorer_app_*`, `event_explorer_api_*`, each with `_bytes_read`, `_rows_read`, `_duration_ms`; plus `api_queries_bytes_read` and `api_queries_query_count`. `_app_` is the PostHog UI, `_api_` is their programmatic queries. Heavy `_api_` read volume beside light `_app_` usage means they query PostHog from their own tooling, which changes who to talk to and what to demo.
 
@@ -338,7 +338,7 @@ GROUP BY surveys_plan LIMIT 1
 
 **Usage report fields** (org+team):
 - `exceptions_captured_in_period`: exceptions captured for the day.
-- `<sdk>_exceptions_captured_in_period`: per-SDK exceptions (enumerate the live keys with `JSONExtractKeys`; `unknown_` is one of them). Unlike the event split, these do reconcile against the total.
+- `<sdk>_exceptions_captured_in_period`: per-SDK exceptions (list the live keys from `postgres_posthog_propertydefinition`, `team_id = 2`, `name LIKE '%_exceptions_captured_in_period'`; `unknown_` is one of them). Unlike the event split, these do reconcile against the total.
 - `issues_created_total`: cumulative issues created.
 - `symbol_sets_count` / `resolved_symbol_sets_count`: uploaded vs resolved symbol sets: the symbolication-health pair (a big gap means unreadable stack traces).
 
@@ -583,7 +583,7 @@ WHERE t.organization_id = '<ORG_ID>' AND a.deleted = false ORDER BY a.name ASC L
 
 ### property-definitions
 
-US only; instrumentation breadth per project, and the event/person/group split. `posthog_propertydefinition` has no `deleted` column, so there is nothing to filter. `type` is 1 event, 2 person, 3 group. On EU, read the direct connection's `property_definitions` instead: `team_id` (UInt32) and `type` (UInt8) are plain integers there, so no `OrZero` conversion (it errors on a non-String), `is_numerical` does not exist (drop it from the SELECT), and rows repeat per (event, property), so `count()` overcounts; count `DISTINCT name`. That copy is a frozen snapshot that stops at a fixed `team_id` (163846 on `ch-eu`), so a newer team reads zero rows with no error: compare the teams it returns with `resolve-teams`, and for any team above the ceiling read the catalogue live with `arrayJoin(JSONExtractKeys(properties))` off `events` on the direct connection, `team_id`-filtered over a short window, and say it is what they send now, not every definition they hold.
+US only; instrumentation breadth per project, and the event/person/group split. `posthog_propertydefinition` has no `deleted` column, so there is nothing to filter. `type` is 1 event, 2 person, 3 group. On EU, read the direct connection's `property_definitions` instead: `team_id` (UInt32) and `type` (UInt8) are plain integers there, so no `OrZero` conversion (it errors on a non-String), `is_numerical` does not exist (drop it from the SELECT), and rows repeat per (event, property), so `count()` overcounts; count `DISTINCT name`. That copy is a frozen snapshot that stops at a fixed `team_id` (163846 on `ch-eu`), so a newer team reads zero rows with no error: compare the teams it returns with `resolve-teams`, and for any team above the ceiling read the catalogue live with `arrayJoin(JSONExtractKeys(properties))` off `events_json` on the direct connection, `team_id`-filtered over a short window, and say it is what they send now, not every definition they hold.
 ```sql
 SELECT t.name AS project_name, count() AS property_definitions,
        countIf(pd.is_numerical) AS numerical,
@@ -632,7 +632,7 @@ On EU run the same read against `eu_postgres_posthog_dashboard`, swapping `postg
 
 **A per-parent count of exactly zero across ALL parents is a join artifact until a direct count says otherwise.** A `LEFT JOIN` from `eu_postgres_posthog_dashboard` onto `eu_postgres_posthog_dashboardtile` can return `tiles = 0` for every dashboard with no error, and it does not reproduce on a rerun, so treat it as intermittent rather than a rule about joins. The check is cheap and the failure is expensive: zero tiles everywhere reads as "they built empty dashboards and abandoned them", a plausible sentence to ship to a customer. Confirm any all-zero with `SELECT ... WHERE dashboard_id IN (...)` on the child table before it becomes a finding.
 
-Two more columns worth knowing on the EU mirror. `eu_postgres_posthog_dashboard.last_accessed_at` exists and is populated, which the US recipe does not mention: it corroborates `stale-dashboards` and gives per-dashboard staleness the query log cannot. `eu_postgres_posthog_dashboarditem.last_refresh` is the opposite, **almost always NULL**, so it is a non-signal and never evidence a dashboard went stale.
+Two more columns worth knowing on the EU mirror. `eu_postgres_posthog_dashboard.last_accessed_at` exists and is populated, as `postgres.posthog_dashboard.last_accessed_at` is on US: it corroborates `stale-dashboards` and gives per-dashboard staleness the query log cannot. `eu_postgres_posthog_dashboarditem.last_refresh` is the opposite, **almost always NULL**, so it is a non-signal and never evidence a dashboard went stale.
 ```sql
 SELECT t.name AS project_name, count() AS dashboards_total,
        countIf(d.created_at >= now() - INTERVAL 90 DAY) AS created_last_90d,
@@ -646,15 +646,20 @@ GROUP BY t.name ORDER BY dashboards_total DESC LIMIT 20
 ### stale-dashboards
 
 Both regions; the built-and-abandoned check, and the shape to copy for other objects. `query_log_archive_us` / `_eu` carries `lc_org_id` as a String, so this scopes by org with no team join and no collision hazard. The same table carries `lc_insight_id`, `lc_cohort_id`, `lc_experiment_id`, `lc_access_method`, and `lc_product`, so the same defined-versus-touched shape extends to those objects. **Carry the `> 0` guard across with it.** Rows where the object id is unset store 0 rather than NULL, so `uniq(lc_<object>_id)` without it counts that 0 as a distinct object and overstates by exactly one on every object type, which is the difference between "they have a cohort nobody touches" and "they have none". A large gap between the two numbers is the abandoned-dashboards story, and it reads as an onboarding finding rather than a scolding: they built, then stopped returning. **The query-log half often hits the execution ceiling**, while the defined count returns in seconds: after the one identical retry, take the touched side from `dashboard-views` and say it is the admins' own viewing rather than every read.
-US variant:
+US variant, in two reads so a query-log failure cannot take the defined count down with it. The first reads the dashboard rows alone: `last_accessed_at` on `postgres.posthog_dashboard` is the last time anyone opened each dashboard, so it gives the touched side per dashboard with no query log.
 ```sql
-SELECT
-  (SELECT count() FROM postgres.posthog_dashboard d JOIN postgres.posthog_team t ON d.team_id = t.id
-   WHERE t.organization_id = '<ORG_ID>' AND d.deleted = false) AS dashboards_defined,
-  (SELECT uniq(lc_dashboard_id) FROM query_log_archive_us
-   WHERE lc_org_id = '<ORG_ID>' AND event_time >= now() - INTERVAL 30 DAY
-     AND lc_dashboard_id > 0) AS dashboards_touched_30d
-LIMIT 1
+SELECT count() AS dashboards_defined,
+       countIf(d.last_accessed_at >= now() - INTERVAL 30 DAY) AS dashboards_accessed_30d,
+       max(d.last_accessed_at) AS last_accessed
+FROM postgres.posthog_dashboard d JOIN postgres.posthog_team t ON d.team_id = t.id
+WHERE t.organization_id = '<ORG_ID>' AND d.deleted = false
+```
+The second corroborates it from the query log, which counts every read, API and refreshes included. It can fail with a 500 ("couldn't read from storage") or the 504 ceiling; after the one identical retry, `dashboards_accessed_30d` stands alone.
+```sql
+SELECT uniq(lc_dashboard_id) AS dashboards_touched_30d
+FROM query_log_archive_us
+WHERE lc_org_id = '<ORG_ID>' AND event_time >= now() - INTERVAL 30 DAY
+  AND lc_dashboard_id > 0
 ```
 The usage report's `dashboard_count` equals the mirror count in both regions, which makes this the cross-check that catches a broken mirror read. `argMax` rather than `max` on `dashboard_count`: it is cumulative but not monotonic, so on an org that deleted a dashboard in the window `max` reports the 8-day peak as the current count and widens the abandoned gap it is measuring.
 EU variant (usage report for the defined count, EU query log for touched):

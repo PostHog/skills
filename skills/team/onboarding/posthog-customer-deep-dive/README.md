@@ -22,6 +22,7 @@ Two things it never does. It never sends, posts or writes anything to a customer
 | `references/site-scan.md` | How to read the scan output, and the competing-tools map |
 | `references/levers.md` | The lever table, adoption pitches, and product-facts starting points, read at draft time |
 | `references/voice.md` | Email shape, verification discipline, the lever paragraph, banned phrasing. Read before anything a customer will see |
+| `references/hospitality.md` | The one hospitality moment every artifact carries: understanding their product first, the signals to scan, a free-first gesture menu, and where it surfaces |
 | `references/mode-email.md` | The email artifact: first touch, follow-up, and reply, one state table |
 | `references/mode-call-prep.md` | Call prep: the six checks, the health flags, and the paste-ready PostHog AI notebook prompt. The longest mode |
 | `scripts/phq.py` | Runs any HogQL query over the HTTP API, on four targets (`us`, `eu`, `ch-us`, `ch-eu`), with `--batch` for many at once |
@@ -269,6 +270,16 @@ It leans on things that change without notice, so expect to fix it rather than t
 - **Product state is never recorded in this skill**, by design: prices, tiers, free allowances, SDK support and where a setting lives are searched live on every run. If you find one written down, that is a bug and deleting it is the fix.
 
 When a run reveals a fix, `SKILL.md` closes with how to fold it back in.
+
+### Hospitality moments (2.4.0)
+
+Every artifact now ends its research looking for one moment of what Will Guidara calls unreasonable hospitality: something specific the customer did not ask for, such as the book they mentioned on a call or a dashboard built on their own events before they ask. Anything that costs money is a suggestion for the sender to approve. Sources behind `references/hospitality.md`:
+
+- Guidara on the 95/5 rule, dream weavers and the street hot dog: [McKinsey Author Talks, 30 November 2022](https://www.mckinsey.com/featured-insights/mckinsey-on-books/author-talks-hospitality-lessons-from-a-michelin-star-restaurateur), and his [TED talk](https://www.ted.com/talks/will_guidara_the_secret_ingredients_of_great_hospitality)
+- Legends, dream weavers and tool kits for recurring situations, quoting the book: [Commoncog, Eleven Madison Park: Systematic Legend Creation](https://commoncog.com/c/cases/eleven-madison-park-creating-legends/)
+- Personalised gestures at scale (handwritten notes, pet portraits, condolence flowers): [AP on Chewy](https://apnews.com/article/lifestyle-coronavirus-pandemic-cats-pets-painting-046fd6ed45655d80fd925daf09393619)
+- B2B customer success applying it: [Solink, via SaaS North](https://saasnorth.com/how-solink-takes-its-customer-success-inspiration-from-high-end-hospitality/) (personalised over generic credits, referrals over a paid programme), and [First Bite](https://www.firstbite.io/blog/the-art-of-hospitality-how-first-bite-is-building-a-service-first-saas-business) (introducing customers to useful contacts). Both are the companies' own accounts
+- PostHog's own channel for sending merch to a customer: [merch store handbook page](https://posthog.com/handbook/company/merch-store)
 
 ### The stack comes from `org_universe` first, Clay only on a gap (2.2.0)
 

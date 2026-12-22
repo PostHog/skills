@@ -152,7 +152,7 @@ How to read it:
 
 **The product analytics limit caps more than the product analytics line**: on real invoices it has held the product analytics, identified events and group analytics lines together to the limit (two months landing at $1,000.01 and $1,750.00 against limits of $1,000 and $1,750). So compare it with the sum of those three lines in `invoice-line-items` or `in-flight-period`, and confirm on the account's own invoice before saying how close they are.
 
-**Credit products are capped in credits, not dollars**: `custom_limits_map` holds the dollar limit, while the cap billing enforces for PostHog Desktop, PostHog AI, signals and Replay Vision sits in credits on `postgres.posthog_organization.usage` (`eu_postgres_posthog_organization` on EU) (`posthog_code_credits`, `ai_credits`, `signals_credits`, `replay_vision_credits`, each with its used count). Read both before saying how close a credit product is to its limit. The `billing subscription invoice projected` event carries billing's own per-product projection, a cross-check on the `in-flight-period` forecast that can lag it. Its properties are named `<product>_projected_amount` and `<product>_projected_usage`; read the real keys with `JSONExtractKeys` before selecting one, because a guessed name returns an empty string on every row rather than an error.
+**Credit products are capped in credits, not dollars**: `custom_limits_map` holds the dollar limit, while the cap billing enforces for PostHog Desktop, PostHog AI, signals and Replay Vision sits in credits on `postgres.posthog_organization.usage` (`eu_postgres_posthog_organization` on EU) (`posthog_code_credits`, `ai_credits`, `signals_credits`, `replay_vision_credits`, each with its used count). Read both before saying how close a credit product is to its limit. The `billing subscription invoice projected` event carries billing's own per-product projection, a cross-check on the `in-flight-period` forecast that can lag it. Its properties are named `<product>_projected_amount` and `<product>_projected_usage`; read the real keys from `postgres_posthog_propertydefinition` (`team_id = 2`, `name LIKE '%_projected_amount'`) before selecting one, because a guessed name returns an empty string on every row rather than an error.
 
 **A limit set to $0 can vanish from `custom_limits_map`**: the update has fired `limit removed` seconds later and left no key, so where `billing-limit-updates` shows a recent $0, quote that as the latest limit and say the map disagrees.
 
@@ -201,22 +201,34 @@ ORDER BY i.created_at DESC LIMIT 24
 **The per-product cost split, from the invoice itself. Run this before modelling anything from published tiers.** The `lines` JSON on each `prod_stripe_invoice` row carries one entry per product per pricing tier, with the tier's unit price in `description` and the quantity billed at it, and the rows sum to the invoice subtotal (`total` is after discounts and tax), so it says what this customer pays for and how much of each with no arithmetic and no assumptions. The window is the last 120 days of invoices, which keeps it fast.
 
 ```sql
-SELECT toDate(toTimeZone(i.period_end_at, 'UTC')) AS period_end, round(i.total / 100, 2) AS invoice_total,
-       JSONExtractString(li, 'description') AS line_item, JSONExtractInt(li, 'quantity') AS quantity,
-       round(JSONExtractInt(li, 'amount') / 100, 2) AS amount_usd
-FROM prod_stripe_invoice AS i
-ARRAY JOIN JSONExtractArrayRaw(coalesce(i.lines, '{}'), 'data') AS li
-WHERE i.customer_id IN (
-  SELECT DISTINCT customer_id FROM all_posthog_organization
-  WHERE id = '<ORG_ID>' AND customer_id != ''
-)
-  AND i.billing_reason != 'manual' AND i.period_end_at <= now() AND i.period_end_at >= now() - INTERVAL 120 DAY
-ORDER BY period_end DESC, amount_usd DESC
+SELECT invoice_id, line_id, lines_in_window, period_end, invoice_total, line_item, quantity, amount_usd
+FROM (
+  SELECT row_number() OVER (ORDER BY invoice.period_end_at DESC, invoice.id, JSONExtractString(item, 'id')) AS line_number,
+         invoice.id AS invoice_id,
+         JSONExtractString(item, 'id') AS line_id,
+         count() OVER () AS lines_in_window,
+         toDate(toTimeZone(invoice.period_end_at, 'UTC')) AS period_end,
+         round(invoice.total / 100, 2) AS invoice_total,
+         JSONExtractString(item, 'description') AS line_item,
+         JSONExtractInt(item, 'quantity') AS quantity,
+         round(JSONExtractInt(item, 'amount') / 100, 2) AS amount_usd
+  FROM prod_stripe_invoice AS invoice
+  ARRAY JOIN JSONExtractArrayRaw(coalesce(invoice.lines, '{}'), 'data') AS item
+  WHERE invoice.customer_id IN (
+    SELECT DISTINCT customer_id FROM all_posthog_organization
+    WHERE id = '<ORG_ID>' AND customer_id != ''
+  )
+    AND invoice.billing_reason != 'manual'
+    AND invoice.period_end_at <= now()
+    AND invoice.period_end_at >= now() - INTERVAL 120 DAY
+) AS invoice_lines
+WHERE line_number > 0
+ORDER BY line_number
 LIMIT 500
 ```
 
 - `amount` is in **cents**; the query divides by 100. `lines` is a nullable string, so the query wraps it in `coalesce` before `ARRAY JOIN`; without it the query fails with an incompatible-type error.
-- **A result of exactly 500 rows means the limit cut the oldest invoice**, with no error. A large account bills about 70 lines per invoice, so 200 rows dropped a whole invoice from the 120-day window. Shorten the window rather than trust a full page.
+- **Check the row count before adding up costs.** If you get fewer rows than `lines_in_window`, rerun with `line_number > 500`, then `> 1000` and so on until you have the full window. A page can end partway through an invoice. Group by `invoice_id` across all pages and check that the number of distinct `(invoice_id, line_id)` pairs equals `lines_in_window`. If the count changes between pages or a pair repeats, rerun with fixed time bounds. If the rows still don't reconcile, flag the split as incomplete.
 - `billing_invoice_line_items_by_org` is a lighter per-product view of the same thing (`cleaned_description` is the product, `amount` in cents) when the tier detail is not needed.
 - The `description` carries the tier and unit price in plain text, for example `30000000 event x Identified events (add-on) (Tier 4 at $0.000036 / month)`. Sum the rows per product to get that product's cost, and read the quantities to get billed volume per product, which is the figure a customer recognizes.
 - **Tier 1 rows at $0.00 are the free allowance**, so they show each product's free tier as the customer's invoice states it, with no docs lookup.

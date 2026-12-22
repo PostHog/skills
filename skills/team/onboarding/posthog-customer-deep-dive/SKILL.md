@@ -25,6 +25,7 @@ Read `config.md` first: the shipped defaults and tool bindings. Then read your p
 | `references/site-scan.md` | Round 1a, batch 1 for the domain and batch 2 for each product host and sub-app (Round 2 on a public-provider admin email) |
 | `references/levers.md` | Before drafting any recommendation, and by `docs-prewarm` to pick pages |
 | `references/voice.md` | Before drafting anything a customer will see |
+| `references/hospitality.md` | Step 5, every artifact: the one hospitality moment, and the signals `internal-context` returns for it |
 | `references/mode-email.md`, `references/mode-call-prep.md` | Step 5, the one file for the detected artifact. Any other ask runs the same research and takes the shape the ask needs |
 
 Batch main's reference reads into one block. Opening `data-rules.md` whole is the largest read in the critical path and most of it belongs to gatherers, who get it inline.
@@ -117,7 +118,7 @@ Give every subagent **the path to the context file**, the conventions block, its
 
 `agent-briefs.md` holds the exact sections each role opens, and that map is what the brief carries. **Ask each gatherer 3 to 4 questions, not six**: six numbered questions invite six investigations and turn a 12-call role into a 30-call one.
 
-Probe an unfamiliar property in the block you are already firing, never in its own round: add `JSONExtractKeys(assumeNotNull(properties))` for that event.
+Probe an unfamiliar property in the block you are already firing, never in its own round: add `(SELECT groupArray(name) FROM postgres_posthog_propertydefinition WHERE team_id = 2 AND name ILIKE '%<word>%') AS candidate_keys` to it. A function over the whole `properties` column (`JSONExtractKeys`, `JSONHas`, `argMax`) is refused on `events`, so when the names alone don't settle it, read one row's `properties` as a plain column with `LIMIT 1`.
 
 ### The scope probe, and its three guards
 
@@ -221,7 +222,7 @@ On a contract or credit account read `credit-contract-phase` in `queries-money.m
 
 No em dashes, en dashes or double hyphens in any output, the internal brief included.
 
-Read `references/voice.md` before drafting anything a customer will see, `references/levers.md` before stating any recommendation, and the one mode file for the artifact.
+Read `references/voice.md` before drafting anything a customer will see, `references/levers.md` before stating any recommendation, `references/hospitality.md` for the hospitality moment every artifact carries, and the one mode file for the artifact.
 
 Common header for every email and every call-prep brief, and for any other ask whose artifact is an account brief. Render it as a real markdown table, never inside a code fence (the fence below is only the template's source). Drop a row that does not apply rather than writing `n/a`.
 
@@ -256,7 +257,7 @@ Header field rules, since several fields collide:
 | Users total | `user_count` from `onboarding-state`; with no v8 row, the member count from `org-membership` (EU mirrors on EU); per-query counts can differ |
 | Org link | `https://us.posthog.com/project/2/groups/0/<ORG_ID>` (organization is group type 0), then the account: `https://us.posthog.com/project/2/customer_analytics/accounts/by-external-id/<ORG_ID>`, left out when there is no Customer Analytics account, then the usage dashboard link from `customer-usage-breakdown` |
 
-Before handing the output over, confirm all eight and send anything unchecked back to the round that owns it: every claim traces to this run's queries or live searches; every skip is named per subagent with its reason; every trap hit is reported, and a run reporting none was interrogated; every source disagreement shows both figures unresolved; the header is a real table with the People row present; **no section shipped as settled while an agent owning its subject was still running**; the Round 3 roll call ran and any shortfall is named; the closing note states all three figures.
+Before handing the output over, confirm all nine and send anything unchecked back to the round that owns it: every claim traces to this run's queries or live searches; every skip is named per subagent with its reason; every trap hit is reported, and a run reporting none was interrogated; every source disagreement shows both figures unresolved; the header is a real table with the People row present; **no section shipped as settled while an agent owning its subject was still running**; the Round 3 roll call ran and any shortfall is named; the closing note states all three figures; the hospitality moment is there, or says none found and what was scanned.
 
 **The write gate is the one traded away under time pressure, so it is explicit: a still-running agent owns its subject until it returns.** Wait for it, or write the section and mark it provisional in the output. Marked provisional satisfies the checklist; shipped as settled does not. A confident section a pending agent then contradicts costs the user a correction on work they have already read, and may have already acted on.
 
