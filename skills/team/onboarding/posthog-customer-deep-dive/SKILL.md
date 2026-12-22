@@ -117,7 +117,7 @@ Give every subagent **the path to the context file**, the conventions block, its
 
 `agent-briefs.md` holds the exact sections each role opens, and that map is what the brief carries. **Ask each gatherer 3 to 4 questions, not six**: six numbered questions invite six investigations and turn a 12-call role into a 30-call one.
 
-Probe an unfamiliar property in the block you are already firing, never in its own round: add `JSONExtractKeys(assumeNotNull(properties))` for that event.
+Probe an unfamiliar property in the block you are already firing, never in its own round: add `(SELECT groupArray(name) FROM postgres_posthog_propertydefinition WHERE team_id = 2 AND name ILIKE '%<word>%') AS candidate_keys` to it. A function over the whole `properties` column (`JSONExtractKeys`, `JSONHas`, `argMax`) is refused on `events`, so when the names alone don't settle it, read one row's `properties` as a plain column with `LIMIT 1`.
 
 ### The scope probe, and its three guards
 

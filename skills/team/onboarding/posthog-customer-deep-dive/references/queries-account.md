@@ -115,7 +115,7 @@ SELECT argMax(properties.date, timestamp) AS report_date,
        argMax(properties.ios_events_count_in_period, timestamp) AS ios_events,
        argMax(toString(properties.teams), timestamp) AS teams_map
        -- add argMax(properties.<field>, timestamp) for every other field this account implicates (comma-separate them before teams_map).
-       -- Per-SDK keys follow <sdk>_events_count_in_period (web, node, python, php, ruby, go, java, rust, dotnet, elixir, react_native, flutter, ios, android, unity, edge, convex, openclaw), plus mcp_tool_call_, posthog_ai_ and posthog_pi_events_count_in_period; enumerate the live keys with JSONExtractKeys(properties) rather than trusting this list, and read the field dictionary in queries-products.md
+       -- Per-SDK keys follow <sdk>_events_count_in_period (web, node, python, php, ruby, go, java, rust, dotnet, elixir, react_native, flutter, ios, android, unity, edge, convex, openclaw), plus mcp_tool_call_, posthog_ai_ and posthog_pi_events_count_in_period; list the live keys from postgres_posthog_propertydefinition (team_id = 2, name LIKE '%_events_count_in_period') rather than trusting this list, and read the field dictionary in queries-products.md
 FROM events
 WHERE $group_0 = '<ORG_ID>' AND event = 'organization usage report'
   AND timestamp >= now() - INTERVAL 8 DAY LIMIT 1
@@ -204,7 +204,7 @@ Fixed 120 day window, ignoring `<days>`: billing-limit changes are sparse, and a
 
 **Filter on key presence with `IS NOT NULL`, never on the value.** A `!= 0` value test cannot see a limit being SET TO ZERO, which is the most aggressive limit a customer can set and the one that silently drops every unit past the free tier, so the account that most needs the finding is the one that returns nothing. A key absent from the event (the products untouched by that update) reads as NULL, and a key present with the value 0 reads as 0.
 
-**Name each property; a function over the whole `properties` column is refused.** `JSONHas(e.properties, ...)`, `JSONExtractFloat(e.properties, ...)` and `JSONExtractKeys(e.properties)` all fail on `events` with "Can't filter, sort or calculate on the whole properties column", wrapped in `toString` or not.
+**Name each property; a function over the whole `properties` column is refused.** `JSONHas(e.properties, ...)`, `JSONExtractFloat(e.properties, ...)` and `JSONExtractKeys(e.properties)` all fail on `events` with "Can't filter, sort or calculate on the whole properties column", wrapped in `toString` or not, and so does `argMax(properties, ...)` or passing `properties` up through a subquery. Extracting one named key still runs (`JSONExtractString(toString(properties), '<key>')`), and so does selecting `properties` as a plain column. The direct ClickHouse connection, where `properties` is a plain String, allows all of these. To list the keys an event carries on project 2, read `postgres_posthog_propertydefinition` (`team_id = 2`, `name ILIKE '%<word>%'`).
 
 ```sql
 SELECT e.timestamp, e.person.properties.email AS email, kv.1 AS product, kv.2 AS limit_amount
@@ -848,14 +848,21 @@ An open `Consider referring to sales`, `Check in after the meeting`, `Review onb
 
 ## survey-feedback
 
-What anyone at the org answered on PostHog's in-app surveys (product NPS, the post-onboarding survey and the rest), newest first. Each response is keyed by question, so read the survey name beside it before reading a number as an NPS score.
+What anyone at the org answered on PostHog's in-app surveys (product NPS, the post-onboarding survey and the rest), newest first. Each answer comes beside its question's text from `$survey_questions`; events from before the SDK sent it (about four in ten in the last year) fall back to the numbered keys `$survey_response` to `$survey_response_4`, shown as `q0` to `q4`, so read the survey name beside them before reading a number as an NPS score.
 
 ```sql
 SELECT timestamp, toString(properties.$survey_name) AS survey,
        coalesce(person.properties.email,
                 nullIf(JSONExtractString(toString(properties), '$survey_response_3ffcb0c4-0d63-40cf-9d40-8e2bc3da7993'), '')) AS email,
-       arrayStringConcat(arrayMap(k -> concat(replaceOne(k, '$survey_response', 'q'), '=', substring(JSONExtractRaw(toString(properties), k), 1, 300)),
-                                  arrayFilter(k -> startsWith(k, '$survey_response'), JSONExtractKeys(assumeNotNull(toString(properties))))), ' | ') AS responses
+       if(ifNull(toString(properties.$survey_questions), '') NOT IN ('', '[]'),
+          arrayStringConcat(arrayMap(x -> concat(JSONExtractString(x, 'question'), ' = ', substring(JSONExtractRaw(x, 'response'), 1, 300)),
+                                     JSONExtractArrayRaw(assumeNotNull(toString(properties.$survey_questions)))), ' | '),
+          arrayStringConcat(arrayFilter(v -> v != '', [
+            if(properties.$survey_response IS NULL, '', concat('q0 = ', substring(toString(properties.$survey_response), 1, 300))),
+            if(properties.$survey_response_1 IS NULL, '', concat('q1 = ', substring(toString(properties.$survey_response_1), 1, 300))),
+            if(properties.$survey_response_2 IS NULL, '', concat('q2 = ', substring(toString(properties.$survey_response_2), 1, 300))),
+            if(properties.$survey_response_3 IS NULL, '', concat('q3 = ', substring(toString(properties.$survey_response_3), 1, 300))),
+            if(properties.$survey_response_4 IS NULL, '', concat('q4 = ', substring(toString(properties.$survey_response_4), 1, 300)))]), ' | ')) AS responses
 FROM events
 WHERE event = 'survey sent' AND timestamp >= now() - INTERVAL 365 DAY
   AND ($group_0 = '<ORG_ID>'
